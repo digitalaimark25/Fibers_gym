@@ -18,7 +18,7 @@ export const FibersLogo: React.FC<FibersLogoProps> = ({
       <img
         src="/fibers-logo.png"
         alt="Fibers — the wellbeing club"
-        className={`w-auto shrink-0 object-contain select-none drop-shadow-[0_0_12px_rgba(248,250,252,0.28)] ${
+        className={`w-auto shrink-0 object-contain select-none drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)] ${
           isHero ? 'h-14' : 'h-8'
         }`}
       />
