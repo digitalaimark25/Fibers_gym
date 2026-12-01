@@ -5,8 +5,8 @@ import {
   Check,
   Copy,
   Crown,
-  Fingerprint,
   Maximize2,
+  QrCode,
   ShieldCheck,
   Sun,
   X,
@@ -167,13 +167,11 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
           </div>
         </div>
 
-        {/* Biometric Enrolled Badge + Copy Membership ID */}
+        {/* QR Check-In Badge + Copy Membership ID */}
         <div className="relative mt-4 flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-500/12 px-3 py-1.5 text-[11px] font-semibold text-emerald-300">
-            <Fingerprint className="h-3.5 w-3.5" />
-            {member.fingerprint_enrolled
-              ? 'Biometric / Fingerprint Enrolled'
-              : 'Biometric Pending'}
+            <QrCode className="h-3.5 w-3.5" />
+            QR Check-In Active
           </span>
 
           <button

@@ -178,7 +178,6 @@ export async function signInOrSignUpMember(params: {
           membership_id: `FIB-${Math.floor(10000 + Math.random() * 89999)}`,
           tier: 'Gold',
           renewal_date: renewal.toISOString().slice(0, 10),
-          fingerprint_enrolled: true,
         };
 
         await supabase.from('profiles').upsert(newProfile);
@@ -212,7 +211,6 @@ export async function signInOrSignUpMember(params: {
     membership_id: match?.membership_id || `FIB-${Math.floor(10000 + Math.random() * 89999)}`,
     tier: match?.tier || 'Gold',
     renewal_date: match?.renewal_date || renewal.toISOString().slice(0, 10),
-    fingerprint_enrolled: true,
     is_demo: !isSupabaseConfigured,
   };
   saveStoredSession(localProfile);

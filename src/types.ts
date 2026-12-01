@@ -9,7 +9,6 @@ export interface MemberProfile {
   membership_id: string;
   tier: MembershipTier;
   renewal_date: string;
-  fingerprint_enrolled: boolean;
   member_since?: string;
   is_demo?: boolean;
 }

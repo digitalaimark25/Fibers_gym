@@ -33,7 +33,6 @@ create table if not exists public.profiles (
   membership_id text not null unique,
   tier text not null default 'Gold' check (tier in ('Gold', 'Platinum', 'VIP')),
   renewal_date date not null default (current_date + interval '1 year')::date,
-  fingerprint_enrolled boolean not null default true,
   created_at timestamptz not null default now()
 );
 

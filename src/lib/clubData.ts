@@ -64,7 +64,6 @@ export const DEMO_MEMBERS: Record<MembershipTier, MemberProfile> = {
     membership_id: 'FIB-40821',
     tier: 'Gold',
     renewal_date: '2027-06-15',
-    fingerprint_enrolled: true,
     is_demo: true,
   },
   Platinum: {
@@ -74,7 +73,6 @@ export const DEMO_MEMBERS: Record<MembershipTier, MemberProfile> = {
     membership_id: 'FIB-71904',
     tier: 'Platinum',
     renewal_date: '2027-09-30',
-    fingerprint_enrolled: true,
     is_demo: true,
   },
   VIP: {
@@ -84,7 +82,6 @@ export const DEMO_MEMBERS: Record<MembershipTier, MemberProfile> = {
     membership_id: 'FIB-90012',
     tier: 'VIP',
     renewal_date: '2028-01-10',
-    fingerprint_enrolled: true,
     member_since: '2021',
     is_demo: true,
   },
