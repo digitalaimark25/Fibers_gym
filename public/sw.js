@@ -1,5 +1,5 @@
-const CACHE_NAME = 'fibers-heliopolis-v1';
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
+const CACHE_NAME = 'fibers-heliopolis-v2';
+const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.svg', '/fibers-logo.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

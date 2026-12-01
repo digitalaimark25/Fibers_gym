@@ -5,7 +5,7 @@
   "framework": "vite",
   "rewrites": [
     {
-      "source": "/((?!assets/|manifest\\.json|sw\\.js|icon\\.svg).*)",
+      "source": "/((?!assets/|manifest\\.json|sw\\.js|icon\\.svg|fibers-logo\\.png).*)",
       "destination": "/index.html"
     }
   ],
