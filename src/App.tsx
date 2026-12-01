@@ -172,9 +172,9 @@ export const App: React.FC = () => {
     <div className="fibers-ambient min-h-dvh w-full">
       <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col">
         {/* Sticky Mobile App Header */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/8 bg-[#070D19]/88 px-4 py-3 backdrop-blur-xl">
+        <header className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-white/8 bg-[#070D19]/92 px-4 pt-safe pb-3 backdrop-blur-xl">
           <FibersLogo size="compact" />
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <span
               title={
                 isSupabaseConfigured
@@ -208,7 +208,7 @@ export const App: React.FC = () => {
         </header>
 
         {/* Main Scrollable Screen Area */}
-        <main className="flex-1 px-4 pt-4 pb-28">
+        <main className="flex-1 px-4 pt-4 pb-[calc(5.75rem+env(safe-area-inset-bottom))]">
           {activeTab === 'home' && (
             <HomeDashboard
               member={member}

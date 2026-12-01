@@ -55,6 +55,14 @@
     #070D19;
 }
 
+.pt-safe {
+  padding-top: max(env(safe-area-inset-top), 0.75rem);
+}
+
+.pt-safe-hero {
+  padding-top: max(calc(env(safe-area-inset-top) + 1rem), 2rem);
+}
+
 .pb-safe {
   padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
 }

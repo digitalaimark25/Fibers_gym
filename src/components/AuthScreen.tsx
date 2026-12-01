@@ -74,7 +74,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
   return (
     <div className="fibers-ambient min-h-dvh w-full">
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-between px-4 pt-8 pb-8">
+      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-between px-4 pt-safe-hero pb-[max(env(safe-area-inset-bottom),2rem)]">
         <div>
           {/* Brand Header */}
           <header className="flex flex-col items-start">

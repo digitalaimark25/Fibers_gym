@@ -249,7 +249,7 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Fullscreen Reception QR Pass"
-          className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-white px-6 py-8 text-[#070D19]"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-white px-6 pt-[max(calc(env(safe-area-inset-top)+0.75rem),2rem)] pb-[max(env(safe-area-inset-bottom),2rem)] text-[#070D19]"
         >
           <div className="flex w-full max-w-md items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
