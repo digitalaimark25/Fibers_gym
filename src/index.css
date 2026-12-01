@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --fibers-bg: #070D19;
+    --fibers-card: #0E1A2F;
+    --fibers-cobalt-deep: #103778;
+    --fibers-cobalt: #1D4ED8;
+    --fibers-cyan: #38BDF8;
+    --fibers-gold: #EAB308;
+    --fibers-text: #F8FAFC;
+    --fibers-muted: #94A3B8;
+    color-scheme: dark;
+  }
+
+  html,
+  body {
+    background-color: #070D19;
+    color: #F8FAFC;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* Mobile-first surface textures & subtle luxury depth */
+.fibers-surface {
+  background: linear-gradient(165deg, rgba(16, 32, 60, 0.92) 0%, rgba(14, 26, 47, 0.96) 55%, rgba(9, 17, 33, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow:
+    0 12px 32px -12px rgba(2, 6, 23, 0.75),
+    inset 0 1px 0 rgba(248, 250, 252, 0.06);
+}
+
+.fibers-glass {
+  background: rgba(14, 26, 47, 0.76);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.fibers-ambient {
+  background:
+    radial-gradient(62% 38% at 50% -6%, rgba(29, 78, 216, 0.28) 0%, rgba(7, 13, 25, 0) 75%),
+    radial-gradient(48% 30% at 88% 12%, rgba(56, 189, 248, 0.14) 0%, rgba(7, 13, 25, 0) 70%),
+    #070D19;
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom), 0.75rem);
+}
+
+.tab-enter {
+  animation: tabFadeSlide 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tabFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Hide scrollbars cleanly for horizontal slot pickers */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

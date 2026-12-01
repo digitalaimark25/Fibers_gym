@@ -1,0 +1,20 @@
+{
+  "name": "Fibers Club Heliopolis",
+  "short_name": "Fibers Club",
+  "description": "Fibers Club — Heliopolis (the wellbeing club) member app. Live occupancy, QR pass, Sauna/Steam/Jacuzzi reservations, and guest passes.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#070D19",
+  "background_color": "#070D19",
+  "categories": ["fitness", "health", "lifestyle"],
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

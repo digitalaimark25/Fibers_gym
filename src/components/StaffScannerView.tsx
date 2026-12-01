@@ -1,0 +1,398 @@
+import React, { useState } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Flame,
+  History,
+  Keyboard,
+  ShieldCheck,
+  Ticket,
+  UserCheck,
+  XCircle,
+} from 'lucide-react';
+import type {
+  GuestPass,
+  MemberProfile,
+  RecoveryBooking,
+  ScanRecord,
+} from '../types';
+import {
+  DEMO_MEMBERS,
+  formatReadableDate,
+  formatSlotLabel,
+  RECOVERY_FACILITIES,
+} from '../lib/clubData';
+import { playScanErrorTone, playScanSuccessTone } from '../lib/audio';
+import {
+  appendScanHistory,
+  getAllKnownMembers,
+  getScanHistory,
+  redeemGuestPass,
+  updateRecoveryBookingStatus,
+} from '../lib/supabase';
+import { CounterScanner } from './CounterScanner';
+
+interface StaffScannerViewProps {
+  currentMember: MemberProfile;
+  guestPasses: GuestPass[];
+  recoveryBookings: RecoveryBooking[];
+  onDataMutated: () => Promise<void>;
+}
+
+export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
+  currentMember,
+  guestPasses,
+  recoveryBookings,
+  onDataMutated,
+}) => {
+  const [manualCode, setManualCode] = useState('');
+  const [lastResult, setLastResult] = useState<ScanRecord | null>(null);
+  const [history, setHistory] = useState<ScanRecord[]>(() => getScanHistory());
+  const [verifying, setVerifying] = useState(false);
+
+  const verifyCode = async (rawInput: string) => {
+    const code = rawInput.trim().toUpperCase();
+    if (!code) return;
+
+    setVerifying(true);
+    try {
+      let record: ScanRecord;
+      const nowIso = new Date().toISOString();
+
+      // 1. Recovery Booking Pass (FIB-REC-XXXX)
+      if (code.startsWith('FIB-REC-')) {
+        const booking = recoveryBookings.find(
+          (b) => b.booking_code.toUpperCase() === code
+        );
+        if (!booking) {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'recovery',
+            valid: false,
+            title: 'Recovery Booking Not Found',
+            subtitle: code,
+            detail: 'No matching Sauna, Steam, or Jacuzzi reservation found.',
+            timestamp: nowIso,
+          };
+        } else if (booking.status === 'cancelled') {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'recovery',
+            valid: false,
+            title: 'Reservation Cancelled',
+            subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].shortName}`,
+            detail: 'This recovery booking was cancelled by the member.',
+            timestamp: nowIso,
+          };
+        } else if (booking.status === 'checked_in') {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'recovery',
+            valid: false,
+            title: 'Already Checked In',
+            subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].shortName}`,
+            detail: `${formatReadableDate(booking.booking_date)} at ${formatSlotLabel(booking.time_slot)}`,
+            timestamp: nowIso,
+          };
+        } else {
+          await updateRecoveryBookingStatus(booking.booking_code, 'checked_in');
+          await onDataMutated();
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'recovery',
+            valid: true,
+            title: `Recovery Check-In Approved`,
+            subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].name}`,
+            detail: `${formatReadableDate(booking.booking_date)} · ${formatSlotLabel(booking.time_slot)} (30 min) — Marked Checked In`,
+            timestamp: nowIso,
+          };
+        }
+      }
+      // 2. Guest Pass (FIB-GXXXX)
+      else if (code.startsWith('FIB-G')) {
+        const pass = guestPasses.find(
+          (p) => p.pass_code.toUpperCase() === code
+        );
+        if (!pass) {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'guest',
+            valid: false,
+            title: 'Guest Pass Not Found',
+            subtitle: code,
+            detail: 'Verify the guest invite code with the host member.',
+            timestamp: nowIso,
+          };
+        } else if (pass.status === 'redeemed') {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'guest',
+            valid: false,
+            title: 'Guest Pass Already Redeemed',
+            subtitle: `${pass.guest_name} (Host: ${pass.member_name})`,
+            detail: 'Single-entry guest pass has already been used.',
+            timestamp: nowIso,
+          };
+        } else if (new Date(pass.expires_at).getTime() < Date.now()) {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'guest',
+            valid: false,
+            title: 'Guest Pass Expired',
+            subtitle: `${pass.guest_name} (Host: ${pass.member_name})`,
+            detail: 'Pass validity window has elapsed.',
+            timestamp: nowIso,
+          };
+        } else {
+          await redeemGuestPass(pass.pass_code);
+          await onDataMutated();
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'guest',
+            valid: true,
+            title: 'Guest Pass Redeemed',
+            subtitle: `${pass.guest_name} · Hosted by ${pass.member_name}`,
+            detail: `${pass.tier_at_issue} Guest Entry Approved — Marked Redeemed`,
+            timestamp: nowIso,
+          };
+        }
+      }
+      // 3. Member Pass (FIB-XXXXX)
+      else {
+        const knownMembers = getAllKnownMembers();
+        const found =
+          knownMembers.find((m) => m.membership_id.toUpperCase() === code) ||
+          (currentMember.membership_id.toUpperCase() === code ? currentMember : undefined);
+
+        if (found) {
+          record = {
+            id: `scan-${Date.now()}`,
+            code: found.membership_id,
+            passType: 'member',
+            valid: true,
+            title: 'Member Access Granted',
+            subtitle: `${found.full_name} · Fibers ${found.tier}`,
+            detail: `ID ${found.membership_id} · Renews ${found.renewal_date}`,
+            timestamp: nowIso,
+          };
+        } else {
+          record = {
+            id: `scan-${Date.now()}`,
+            code,
+            passType: 'unknown',
+            valid: false,
+            title: 'Unrecognized Pass Code',
+            subtitle: code,
+            detail: 'Expected FIB-XXXXX (Member), FIB-GXXXX (Guest), or FIB-REC-XXXX (Recovery).',
+            timestamp: nowIso,
+          };
+        }
+      }
+
+      if (record.valid) {
+        playScanSuccessTone();
+      } else {
+        playScanErrorTone();
+      }
+
+      setLastResult(record);
+      setHistory(appendScanHistory(record));
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualCode.trim()) return;
+    void verifyCode(manualCode);
+    setManualCode('');
+  };
+
+  // Helpful quick-test codes for instant demo verification
+  const firstActiveGuest = guestPasses.find((p) => p.status === 'active');
+  const firstConfirmedRecovery = recoveryBookings.find(
+    (b) => b.status === 'confirmed'
+  );
+
+  return (
+    <div className="tab-enter space-y-4">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h1 className="font-display text-xl font-bold text-[#F8FAFC]">
+            Reception Scanner
+          </h1>
+          <p className="text-xs text-[#94A3B8]">
+            Verify Member, Guest & Recovery QR passes
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/12 px-2.5 py-1 text-[10.5px] font-semibold text-[#38BDF8]">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          Staff Desk
+        </span>
+      </div>
+
+      {/* Camera Scanner */}
+      <CounterScanner onScanCode={(code) => void verifyCode(code)} />
+
+      {/* Manual Code Entry */}
+      <section aria-label="Manual Code Verification" className="fibers-surface rounded-3xl p-4">
+        <div className="flex items-center gap-2">
+          <Keyboard className="h-4 w-4 text-[#38BDF8]" />
+          <h2 className="font-display text-sm font-bold text-[#F8FAFC]">
+            Manual Code Lookup
+          </h2>
+        </div>
+
+        <form onSubmit={handleManualSubmit} className="mt-3 flex gap-2">
+          <input
+            id="staff-manual-code-input"
+            type="text"
+            placeholder="FIB-90012 / FIB-G... / FIB-REC-..."
+            value={manualCode}
+            onChange={(e) => setManualCode(e.target.value)}
+            className="min-h-12 flex-1 rounded-2xl border border-white/10 bg-[#070D19]/85 px-3.5 font-mono text-xs text-[#F8FAFC] uppercase placeholder-[#94A3B8]/60 outline-none focus:border-[#38BDF8]/70"
+          />
+          <button
+            id="staff-verify-btn"
+            type="submit"
+            disabled={verifying || !manualCode.trim()}
+            className="min-h-12 shrink-0 rounded-2xl bg-[#1D4ED8] px-4 text-xs font-semibold text-white transition active:scale-95 disabled:opacity-45"
+          >
+            Verify
+          </button>
+        </form>
+
+        {/* Quick Test Chips */}
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => void verifyCode(DEMO_MEMBERS.VIP.membership_id)}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#070D19]/80 px-2.5 py-1.5 text-[10.5px] font-medium text-[#94A3B8] hover:text-white active:scale-95"
+          >
+            <UserCheck className="h-3 w-3 text-[#38BDF8]" />
+            Test Member ({DEMO_MEMBERS.VIP.membership_id})
+          </button>
+          {firstActiveGuest && (
+            <button
+              type="button"
+              onClick={() => void verifyCode(firstActiveGuest.pass_code)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#070D19]/80 px-2.5 py-1.5 text-[10.5px] font-medium text-[#94A3B8] hover:text-white active:scale-95"
+            >
+              <Ticket className="h-3 w-3 text-emerald-400" />
+              Test Guest ({firstActiveGuest.pass_code})
+            </button>
+          )}
+          {firstConfirmedRecovery && (
+            <button
+              type="button"
+              onClick={() => void verifyCode(firstConfirmedRecovery.booking_code)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#070D19]/80 px-2.5 py-1.5 text-[10.5px] font-medium text-[#94A3B8] hover:text-white active:scale-95"
+            >
+              <Flame className="h-3 w-3 text-[#EAB308]" />
+              Test Recovery ({firstConfirmedRecovery.booking_code})
+            </button>
+          )}
+        </div>
+      </section>
+
+      {/* Latest Verification Result Banner */}
+      {lastResult && (
+        <section
+          aria-live="polite"
+          className={`rounded-3xl border p-4 ${
+            lastResult.valid
+              ? 'border-emerald-400/40 bg-gradient-to-br from-emerald-500/15 via-[#0E1A2F] to-[#070D19]'
+              : 'border-rose-500/40 bg-gradient-to-br from-rose-500/15 via-[#0E1A2F] to-[#070D19]'
+          }`}
+        >
+          <div className="flex items-start gap-3">
+            {lastResult.valid ? (
+              <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-400" />
+            ) : (
+              <XCircle className="mt-0.5 h-6 w-6 shrink-0 text-rose-400" />
+            )}
+            <div className="min-w-0">
+              <p
+                className={`font-display text-sm font-bold ${
+                  lastResult.valid ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {lastResult.title}
+              </p>
+              <p className="mt-0.5 text-xs font-semibold text-[#F8FAFC]">
+                {lastResult.subtitle}
+              </p>
+              <p className="mt-1 text-xs text-[#94A3B8]">{lastResult.detail}</p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Live Recent Scans History */}
+      <section aria-label="Recent Scans History" className="space-y-2.5">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="flex items-center gap-1.5 font-display text-xs font-semibold tracking-[0.12em] text-[#94A3B8] uppercase">
+            <History className="h-3.5 w-3.5 text-[#38BDF8]" />
+            Recent Scans ({history.length})
+          </h2>
+        </div>
+
+        {history.length === 0 ? (
+          <div className="fibers-surface rounded-2xl p-4 text-center text-xs text-[#94A3B8]">
+            No scans logged yet. Scan a QR code or tap a test chip above.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {history.map((item) => {
+              const timeStr = new Date(item.timestamp).toLocaleTimeString('en-EG', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              });
+              return (
+                <div
+                  key={item.id}
+                  className="fibers-surface flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {item.valid ? (
+                      <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-emerald-400" />
+                    ) : (
+                      <XCircle className="h-4.5 w-4.5 shrink-0 text-rose-400" />
+                    )}
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-[#F8FAFC]">
+                        {item.title}
+                      </p>
+                      <p className="truncate text-[11px] text-[#94A3B8]">
+                        {item.subtitle}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <span className="block font-mono text-[10.5px] font-semibold text-[#38BDF8]">
+                      {item.code}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] text-[#94A3B8]">
+                      <Clock className="h-2.5 w-2.5" />
+                      {timeStr}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
