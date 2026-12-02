@@ -32,6 +32,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { BottomNav } from './components/BottomNav';
 import { FibersLogo } from './components/FibersLogo';
 import { GuestPassHub } from './components/GuestPassHub';
+import { GuestPassPublicView } from './components/GuestPassPublicView';
 import { HomeDashboard } from './components/HomeDashboard';
 import { MembershipPassScreen } from './components/MembershipPassScreen';
 import { RecoveryBookingScreen } from './components/RecoveryBookingScreen';
@@ -162,6 +163,26 @@ export const App: React.FC = () => {
     ).length;
     return Math.max(0, allowance - used);
   }, [guestPasses, member]);
+
+  const [guestCodeParam, setGuestCodeParam] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('guest');
+    return code ? code.trim().toUpperCase() : null;
+  });
+
+  if (guestCodeParam) {
+    return (
+      <GuestPassPublicView
+        passCode={guestCodeParam}
+        onOpenMemberApp={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('guest');
+          window.history.replaceState({}, '', url.toString());
+          setGuestCodeParam(null);
+        }}
+      />
+    );
+  }
 
   // Launch directly into AuthScreen when no session exists (no marketing site)
   if (!member) {

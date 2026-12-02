@@ -301,6 +301,26 @@ export async function fetchGuestPasses(): Promise<GuestPass[]> {
   return local;
 }
 
+export async function fetchGuestPassByCode(passCode: string): Promise<GuestPass | null> {
+  const normalized = passCode.trim().toUpperCase();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('guest_passes')
+        .select('*')
+        .eq('pass_code', normalized)
+        .maybeSingle();
+      if (!error && data) {
+        return data as GuestPass;
+      }
+    } catch {
+      // fallback to local
+    }
+  }
+  const local = readJson<GuestPass[]>(STORAGE_KEYS.GUEST_PASSES, []);
+  return local.find((p) => p.pass_code.toUpperCase() === normalized) ?? null;
+}
+
 export async function createGuestPass(input: {
   member: MemberProfile;
   guestName: string;

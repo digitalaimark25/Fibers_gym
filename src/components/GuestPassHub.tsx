@@ -6,6 +6,7 @@ import {
   MessageCircle,
   MessageSquare,
   Phone,
+  Share2,
   ShieldCheck,
   Ticket,
   User,
@@ -111,6 +112,11 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
     }
   };
 
+  const getGuestPassUrl = (passCode: string) => {
+    if (typeof window === 'undefined') return '';
+    return `${window.location.origin}/?guest=${encodeURIComponent(passCode)}`;
+  };
+
   const buildInviteText = (pass: GuestPass) => {
     const expDate = new Date(pass.expires_at).toLocaleString('en-EG', {
       month: 'short',
@@ -118,14 +124,16 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
       hour: '2-digit',
       minute: '2-digit',
     });
+    const passUrl = getGuestPassUrl(pass.pass_code);
     return [
       `Hi ${pass.guest_name}! ${pass.member_name} invited you to train at ${FIBERS_CLUB_INFO.name} ("${FIBERS_CLUB_INFO.tagline}").`,
+      `Open your QR Entry Pass: ${passUrl}`,
       `Guest Pass Code: ${pass.pass_code}`,
       `Pass Type: Valid for 24 Hours • Single Entry`,
       `Expires: ${expDate}`,
       `Address: ${FIBERS_CLUB_INFO.address}`,
       `Hours: Daily ${FIBERS_CLUB_INFO.hours}`,
-      `Show this static QR code at Heliopolis reception for single-entry check-in.`,
+      `Show the QR code at Heliopolis reception for single-entry check-in.`,
     ].join('\n');
   };
 
@@ -136,6 +144,89 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
 
   const getSmsHref = (pass: GuestPass) => {
     return `sms:${pass.guest_phone}?body=${encodeURIComponent(buildInviteText(pass))}`;
+  };
+
+  const handleShareQrImage = async (pass: GuestPass) => {
+    const svgEl = document.getElementById(`guest-qr-${pass.pass_code}`);
+    if (!svgEl) return;
+
+    const svgData = new XMLSerializer().serializeToString(svgEl);
+    const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Failed to render QR'));
+        img.src = svgUrl;
+      });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 760;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      // Crisp dark-bordered white pass card
+      ctx.fillStyle = '#070D19';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(28, 28, 584, 704, 36);
+      ctx.fill();
+
+      ctx.fillStyle = '#070D19';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText('FIBERS CLUB — HELIOPOLIS', 320, 92);
+
+      ctx.fillStyle = '#0284C7';
+      ctx.font = '600 20px sans-serif';
+      ctx.fillText('Valid for 24 Hours • Single Entry', 320, 128);
+
+      ctx.drawImage(img, 120, 160, 400, 400);
+
+      ctx.fillStyle = '#070D19';
+      ctx.font = 'bold 34px monospace';
+      ctx.fillText(pass.pass_code, 320, 610);
+
+      ctx.fillStyle = '#475569';
+      ctx.font = '600 22px sans-serif';
+      ctx.fillText(`Guest: ${pass.guest_name}`, 320, 654);
+      ctx.font = '500 18px sans-serif';
+      ctx.fillText('22 Ahmed Tayseer St, Al Golf · 6 AM – 12 AM', 320, 692);
+
+      const pngBlob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      if (!pngBlob) return;
+
+      const file = new File([pngBlob], `${pass.pass_code}.png`, { type: 'image/png' });
+      const nav = navigator as Navigator & {
+        canShare?: (data: ShareData) => boolean;
+      };
+
+      if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
+        await nav.share({
+          title: `Fibers Club Guest Pass — ${pass.guest_name}`,
+          text: buildInviteText(pass),
+          files: [file],
+        });
+      } else {
+        const dlUrl = URL.createObjectURL(pngBlob);
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        a.download = `${pass.pass_code}.png`;
+        a.click();
+        URL.revokeObjectURL(dlUrl);
+      }
+    } catch {
+      // User cancelled share sheet
+    } finally {
+      URL.revokeObjectURL(svgUrl);
+    }
   };
 
   return (
@@ -310,6 +401,7 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
                   <div className="flex items-start gap-3.5">
                     <div className="shrink-0 rounded-2xl bg-white p-2">
                       <QRCodeSVG
+                        id={`guest-qr-${pass.pass_code}`}
                         value={pass.pass_code}
                         size={74}
                         bgColor="#FFFFFF"
@@ -358,23 +450,33 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
                   </div>
 
                   {/* 1-Tap Share Actions */}
-                  <div className="mt-3.5 grid grid-cols-2 gap-2 border-t border-white/10 pt-3">
-                    <a
-                      href={getWhatsAppHref(pass)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-500/18 px-3 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30 transition active:scale-95"
+                  <div className="mt-3.5 space-y-2 border-t border-white/10 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleShareQrImage(pass)}
+                      className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#103778] to-[#1D4ED8] px-3 text-xs font-semibold text-white ring-1 ring-[#38BDF8]/30 transition active:scale-95"
                     >
-                      <MessageCircle className="h-4 w-4" />
-                      WhatsApp
-                    </a>
-                    <a
-                      href={getSmsHref(pass)}
-                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#38BDF8]/15 px-3 text-xs font-semibold text-[#38BDF8] ring-1 ring-[#38BDF8]/30 transition active:scale-95"
-                    >
-                      <MessageSquare className="h-4 w-4" />
-                      SMS Invite
-                    </a>
+                      <Share2 className="h-4 w-4 text-[#38BDF8]" />
+                      Share QR Image (WhatsApp / Messages)
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <a
+                        href={getWhatsAppHref(pass)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-emerald-500/18 px-3 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30 transition active:scale-95"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        WhatsApp Link
+                      </a>
+                      <a
+                        href={getSmsHref(pass)}
+                        className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#38BDF8]/15 px-3 text-xs font-semibold text-[#38BDF8] ring-1 ring-[#38BDF8]/30 transition active:scale-95"
+                      >
+                        <MessageSquare className="h-4 w-4" />
+                        SMS Link
+                      </a>
+                    </div>
                   </div>
                 </article>
               );
