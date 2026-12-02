@@ -36,6 +36,14 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now()
 );
 
+-- Seed demo members for instant owner/reception QR verification
+insert into public.profiles (full_name, phone, membership_id, tier, renewal_date)
+values
+  ('Karim El-Masry', '+201001122334', 'FIB-40821', 'Gold', '2027-06-15'),
+  ('Nourhan Mansour', '+201112233445', 'FIB-71904', 'Platinum', '2027-09-30'),
+  ('Tarek Abou El-Naga', '+201223344556', 'FIB-90012', 'VIP', '2028-01-10')
+on conflict (membership_id) do nothing;
+
 -- ----------------------------------------------------------------------------
 -- 3. guest_passes (member-issued guest invitations)
 -- ----------------------------------------------------------------------------
