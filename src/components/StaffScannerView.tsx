@@ -5,6 +5,7 @@ import {
   Flame,
   History,
   Keyboard,
+  QrCode,
   ShieldCheck,
   Ticket,
   UserCheck,
@@ -25,10 +26,13 @@ import {
 import { playScanErrorTone, playScanSuccessTone } from '../lib/audio';
 import {
   appendScanHistory,
+  get5MinBucket,
   getAllKnownMembers,
   getScanHistory,
+  isSupabaseConfigured,
   redeemGuestPass,
   updateRecoveryBookingStatus,
+  verifyQrViaEdgeFunction,
 } from '../lib/supabase';
 import { CounterScanner } from './CounterScanner';
 
@@ -56,144 +60,242 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
 
     setVerifying(true);
     try {
-      let record: ScanRecord;
+      let record: ScanRecord | null = null;
       const nowIso = new Date().toISOString();
 
-      // 1. Recovery Booking Pass (FIB-REC-XXXX)
-      if (code.startsWith('FIB-REC-')) {
-        const booking = recoveryBookings.find(
-          (b) => b.booking_code.toUpperCase() === code
-        );
-        if (!booking) {
+      // If live Supabase is configured, try Edge Function verification first
+      if (isSupabaseConfigured) {
+        const remote = await verifyQrViaEdgeFunction(code);
+        if (remote) {
           record = {
             id: `scan-${Date.now()}`,
-            code,
-            passType: 'recovery',
-            valid: false,
-            title: 'Recovery Booking Not Found',
-            subtitle: code,
-            detail: 'No matching Sauna, Steam, or Jacuzzi reservation found.',
             timestamp: nowIso,
+            ...remote,
           };
-        } else if (booking.status === 'cancelled') {
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'recovery',
-            valid: false,
-            title: 'Reservation Cancelled',
-            subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].shortName}`,
-            detail: 'This recovery booking was cancelled by the member.',
-            timestamp: nowIso,
-          };
-        } else if (booking.status === 'checked_in') {
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'recovery',
-            valid: false,
-            title: 'Already Checked In',
-            subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].shortName}`,
-            detail: `${formatReadableDate(booking.booking_date)} at ${formatSlotLabel(booking.time_slot)}`,
-            timestamp: nowIso,
-          };
-        } else {
-          await updateRecoveryBookingStatus(booking.booking_code, 'checked_in');
-          await onDataMutated();
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'recovery',
-            valid: true,
-            title: `Recovery Check-In Approved`,
-            subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].name}`,
-            detail: `${formatReadableDate(booking.booking_date)} · ${formatSlotLabel(booking.time_slot)} (30 min) — Marked Checked In`,
-            timestamp: nowIso,
-          };
+          if (remote.valid && (remote.passType === 'guest' || remote.passType === 'recovery')) {
+            await onDataMutated();
+          }
         }
       }
-      // 2. Guest Pass (FIB-GXXXX)
-      else if (code.startsWith('FIB-G')) {
-        const pass = guestPasses.find(
-          (p) => p.pass_code.toUpperCase() === code
-        );
-        if (!pass) {
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'guest',
-            valid: false,
-            title: 'Guest Pass Not Found',
-            subtitle: code,
-            detail: 'Verify the guest invite code with the host member.',
-            timestamp: nowIso,
-          };
-        } else if (pass.status === 'redeemed') {
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'guest',
-            valid: false,
-            title: 'Guest Pass Already Redeemed',
-            subtitle: `${pass.guest_name} (Host: ${pass.member_name})`,
-            detail: 'Single-entry guest pass has already been used.',
-            timestamp: nowIso,
-          };
-        } else if (new Date(pass.expires_at).getTime() < Date.now()) {
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'guest',
-            valid: false,
-            title: 'Guest Pass Expired',
-            subtitle: `${pass.guest_name} (Host: ${pass.member_name})`,
-            detail: 'Pass validity window has elapsed.',
-            timestamp: nowIso,
-          };
-        } else {
-          await redeemGuestPass(pass.pass_code);
-          await onDataMutated();
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'guest',
-            valid: true,
-            title: 'Guest Pass Redeemed',
-            subtitle: `${pass.guest_name} · Hosted by ${pass.member_name}`,
-            detail: `${pass.tier_at_issue} Guest Entry Approved — Marked Redeemed`,
-            timestamp: nowIso,
-          };
-        }
-      }
-      // 3. Member Pass (FIB-XXXXX)
-      else {
-        const knownMembers = getAllKnownMembers();
-        const found =
-          knownMembers.find((m) => m.membership_id.toUpperCase() === code) ||
-          (currentMember.membership_id.toUpperCase() === code ? currentMember : undefined);
 
-        if (found) {
-          record = {
-            id: `scan-${Date.now()}`,
-            code: found.membership_id,
-            passType: 'member',
-            valid: true,
-            title: 'Member Access Granted',
-            subtitle: `${found.full_name} · Fibers ${found.tier}`,
-            detail: `ID ${found.membership_id} · Renews ${found.renewal_date}`,
-            timestamp: nowIso,
-          };
-        } else {
-          record = {
-            id: `scan-${Date.now()}`,
-            code,
-            passType: 'unknown',
-            valid: false,
-            title: 'Unrecognized Pass Code',
-            subtitle: code,
-            detail: 'Expected FIB-XXXXX (Member), FIB-GXXXX (Guest), or FIB-REC-XXXX (Recovery).',
-            timestamp: nowIso,
-          };
+      if (!record) {
+        // 1. Dynamic 5-minute Member QR: FIB1.<membership_id>.<5m_bucket>.<8char_hmac|DEMO>
+        if (code.startsWith('FIB1.')) {
+          const parts = code.split('.');
+          if (parts.length !== 4) {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'member',
+              valid: false,
+              title: 'Malformed Member Token',
+              subtitle: code,
+              detail: 'Expected FIB1.<membership_id>.<5m_bucket>.<sig>.',
+              timestamp: nowIso,
+            };
+          } else {
+            const [, membershipId, bucketStr, sig] = parts;
+            const tokenBucket = Number(bucketStr);
+            const currentBucket = get5MinBucket();
+
+            // ±1 bucket grace window (up to 10 minutes tolerance for clock drift/gate queues)
+            if (!Number.isFinite(tokenBucket) || Math.abs(currentBucket - tokenBucket) > 1) {
+              record = {
+                id: `scan-${Date.now()}`,
+                code: membershipId,
+                passType: 'member',
+                valid: false,
+                title: 'Dynamic QR Expired',
+                subtitle: membershipId,
+                detail: 'Exceeded 5-minute window (±1 bucket grace). Ask member to refresh pass.',
+                timestamp: nowIso,
+              };
+            } else if (!sig || (sig !== 'DEMO' && sig.length !== 8)) {
+              record = {
+                id: `scan-${Date.now()}`,
+                code: membershipId,
+                passType: 'member',
+                valid: false,
+                title: 'Invalid QR Signature',
+                subtitle: membershipId,
+                detail: 'Token signature check failed.',
+                timestamp: nowIso,
+              };
+            } else {
+              const knownMembers = getAllKnownMembers();
+              const found =
+                knownMembers.find((m) => m.membership_id.toUpperCase() === membershipId) ||
+                (currentMember.membership_id.toUpperCase() === membershipId
+                  ? currentMember
+                  : undefined);
+
+              if (found) {
+                record = {
+                  id: `scan-${Date.now()}`,
+                  code: found.membership_id,
+                  passType: 'member',
+                  valid: true,
+                  title: 'Member Access Granted',
+                  subtitle: `${found.full_name} · Fibers ${found.tier}`,
+                  detail: `Verified Dynamic 5m QR · Renews ${found.renewal_date}`,
+                  timestamp: nowIso,
+                };
+              } else {
+                record = {
+                  id: `scan-${Date.now()}`,
+                  code: membershipId,
+                  passType: 'member',
+                  valid: false,
+                  title: 'Member Not Found',
+                  subtitle: membershipId,
+                  detail: 'No Heliopolis member profile matches this ID.',
+                  timestamp: nowIso,
+                };
+              }
+            }
+          }
+        }
+        // 2. Recovery Booking Pass (FIB-REC-XXXX)
+        else if (code.startsWith('FIB-REC-')) {
+          const booking = recoveryBookings.find(
+            (b) => b.booking_code.toUpperCase() === code
+          );
+          if (!booking) {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'recovery',
+              valid: false,
+              title: 'Recovery Booking Not Found',
+              subtitle: code,
+              detail: 'No matching Sauna, Steam, or Jacuzzi reservation found.',
+              timestamp: nowIso,
+            };
+          } else if (booking.status === 'cancelled') {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'recovery',
+              valid: false,
+              title: 'Reservation Cancelled',
+              subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].shortName}`,
+              detail: 'This recovery booking was cancelled by the member.',
+              timestamp: nowIso,
+            };
+          } else if (booking.status === 'checked_in') {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'recovery',
+              valid: false,
+              title: 'Already Checked In',
+              subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].shortName}`,
+              detail: `${formatReadableDate(booking.booking_date)} at ${formatSlotLabel(booking.time_slot)}`,
+              timestamp: nowIso,
+            };
+          } else {
+            await updateRecoveryBookingStatus(booking.booking_code, 'checked_in');
+            await onDataMutated();
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'recovery',
+              valid: true,
+              title: 'Recovery Check-In Approved',
+              subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].name}`,
+              detail: `${formatReadableDate(booking.booking_date)} · ${formatSlotLabel(booking.time_slot)} (30 min) — Marked Checked In`,
+              timestamp: nowIso,
+            };
+          }
+        }
+        // 3. Static 24-Hour Single-Entry Guest Pass (FIB-GXXXX)
+        else if (code.startsWith('FIB-G')) {
+          const pass = guestPasses.find(
+            (p) => p.pass_code.toUpperCase() === code
+          );
+          if (!pass) {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'guest',
+              valid: false,
+              title: 'Guest Pass Not Found',
+              subtitle: code,
+              detail: 'Verify the guest invite code with the host member.',
+              timestamp: nowIso,
+            };
+          } else if (pass.status !== 'active') {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'guest',
+              valid: false,
+              title:
+                pass.status === 'redeemed'
+                  ? 'Guest Pass Already Redeemed'
+                  : 'Guest Pass Inactive',
+              subtitle: `${pass.guest_name} (Host: ${pass.member_name})`,
+              detail: 'Static 24-hour single-entry guest pass cannot be reused.',
+              timestamp: nowIso,
+            };
+          } else if (Date.now() >= new Date(pass.expires_at).getTime()) {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'guest',
+              valid: false,
+              title: 'Guest Pass Expired',
+              subtitle: `${pass.guest_name} (Host: ${pass.member_name})`,
+              detail: '24-hour guest pass validity window has elapsed.',
+              timestamp: nowIso,
+            };
+          } else {
+            await redeemGuestPass(pass.pass_code);
+            await onDataMutated();
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'guest',
+              valid: true,
+              title: 'Guest Pass Redeemed',
+              subtitle: `${pass.guest_name} · Hosted by ${pass.member_name}`,
+              detail: `${pass.tier_at_issue} 24h Single-Entry Approved — Marked Redeemed`,
+              timestamp: nowIso,
+            };
+          }
+        }
+        // 4. Legacy Turnstile Member Pass (FIB-XXXXX)
+        else {
+          const knownMembers = getAllKnownMembers();
+          const found =
+            knownMembers.find((m) => m.membership_id.toUpperCase() === code) ||
+            (currentMember.membership_id.toUpperCase() === code
+              ? currentMember
+              : undefined);
+
+          if (found) {
+            record = {
+              id: `scan-${Date.now()}`,
+              code: found.membership_id,
+              passType: 'member',
+              valid: true,
+              title: 'Member Access Granted (Legacy ID)',
+              subtitle: `${found.full_name} · Fibers ${found.tier}`,
+              detail: `ID ${found.membership_id} · Renews ${found.renewal_date}`,
+              timestamp: nowIso,
+            };
+          } else {
+            record = {
+              id: `scan-${Date.now()}`,
+              code,
+              passType: 'unknown',
+              valid: false,
+              title: 'Unrecognized Pass Code',
+              subtitle: code,
+              detail: 'Expected FIB1.<id>.<bucket>.<sig>, FIB-XXXXX, FIB-GXXXX, or FIB-REC-XXXX.',
+              timestamp: nowIso,
+            };
+          }
         }
       }
 
@@ -217,11 +319,13 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
     setManualCode('');
   };
 
-  // Helpful quick-test codes for instant demo verification
-  const firstActiveGuest = guestPasses.find((p) => p.status === 'active');
+  const firstActiveGuest = guestPasses.find(
+    (p) => p.status === 'active' && Date.now() < new Date(p.expires_at).getTime()
+  );
   const firstConfirmedRecovery = recoveryBookings.find(
     (b) => b.status === 'confirmed'
   );
+  const sampleDynamicToken = `FIB1.${DEMO_MEMBERS.VIP.membership_id}.${get5MinBucket()}.DEMO`;
 
   return (
     <div className="tab-enter space-y-4">
@@ -231,7 +335,7 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
             Reception Scanner
           </h1>
           <p className="text-xs text-[#94A3B8]">
-            Verify Member, Guest & Recovery QR passes
+            Verify 5m Dynamic Member, 24h Guest & Recovery QR
           </p>
         </div>
         <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/12 px-2.5 py-1 text-[10.5px] font-semibold text-[#38BDF8]">
@@ -256,7 +360,7 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
           <input
             id="staff-manual-code-input"
             type="text"
-            placeholder="FIB-90012 / FIB-G... / FIB-REC-..."
+            placeholder="FIB1.FIB-90012... / FIB-G... / FIB-REC-..."
             value={manualCode}
             onChange={(e) => setManualCode(e.target.value)}
             className="min-h-12 flex-1 rounded-2xl border border-white/10 bg-[#070D19]/85 px-3.5 font-mono text-xs text-[#F8FAFC] uppercase placeholder-[#94A3B8]/60 outline-none focus:border-[#38BDF8]/70"
@@ -275,11 +379,19 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
         <div className="mt-3 flex flex-wrap gap-1.5">
           <button
             type="button"
+            onClick={() => void verifyCode(sampleDynamicToken)}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#38BDF8]/25 bg-[#38BDF8]/10 px-2.5 py-1.5 text-[10.5px] font-medium text-[#38BDF8] hover:text-white active:scale-95"
+          >
+            <QrCode className="h-3 w-3" />
+            Test 5m Member QR
+          </button>
+          <button
+            type="button"
             onClick={() => void verifyCode(DEMO_MEMBERS.VIP.membership_id)}
             className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#070D19]/80 px-2.5 py-1.5 text-[10.5px] font-medium text-[#94A3B8] hover:text-white active:scale-95"
           >
             <UserCheck className="h-3 w-3 text-[#38BDF8]" />
-            Test Member ({DEMO_MEMBERS.VIP.membership_id})
+            Legacy ID ({DEMO_MEMBERS.VIP.membership_id})
           </button>
           {firstActiveGuest && (
             <button

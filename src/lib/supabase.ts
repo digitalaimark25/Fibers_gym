@@ -306,8 +306,7 @@ export async function createGuestPass(input: {
   guestName: string;
   guestPhone: string;
 }): Promise<GuestPass> {
-  const expires = new Date();
-  expires.setDate(expires.getDate() + 7);
+  const expires = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
   const pass: GuestPass = {
     id: crypto.randomUUID ? crypto.randomUUID() : `gp-${Date.now()}`,
@@ -464,6 +463,80 @@ export function appendScanHistory(record: ScanRecord): ScanRecord[] {
   const next = [record, ...current].slice(0, 25);
   writeJson(STORAGE_KEYS.SCAN_HISTORY, next);
   return next;
+}
+
+// ---------------------------------------------------------------------------
+// 5-Minute Dynamic Member QR Token Helpers (Edge Function + Offline Demo)
+// ---------------------------------------------------------------------------
+export const QR_BUCKET_MS = 300_000; // 5 minutes (300 seconds)
+
+export function get5MinBucket(nowMs = Date.now()): number {
+  return Math.floor(nowMs / QR_BUCKET_MS);
+}
+
+export function getSecondsUntilNext5MinBucket(nowMs = Date.now()): number {
+  const elapsedMs = nowMs % QR_BUCKET_MS;
+  return Math.max(1, Math.ceil((QR_BUCKET_MS - elapsedMs) / 1000));
+}
+
+export async function mintMemberQrToken(membershipId: string): Promise<{
+  token: string;
+  bucket: number;
+  expiresInSeconds: number;
+  source: 'supabase' | 'demo';
+}> {
+  const cleanId = membershipId.trim().toUpperCase();
+  const bucket = get5MinBucket();
+  const expiresInSeconds = getSecondsUntilNext5MinBucket();
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase.functions.invoke('mint-qr-token', {
+        body: { membership_id: cleanId },
+      });
+      if (!error && data?.token) {
+        return {
+          token: String(data.token),
+          bucket: Number(data.bucket ?? bucket),
+          expiresInSeconds: Number(data.expires_in_seconds ?? expiresInSeconds),
+          source: 'supabase',
+        };
+      }
+    } catch {
+      // Fall back to offline/demo token
+    }
+  }
+
+  return {
+    token: `FIB1.${cleanId}.${bucket}.DEMO`,
+    bucket,
+    expiresInSeconds,
+    source: 'demo',
+  };
+}
+
+export async function verifyQrViaEdgeFunction(
+  code: string
+): Promise<Omit<ScanRecord, 'id' | 'timestamp'> | null> {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase.functions.invoke('verify-qr-scan', {
+      body: { code },
+    });
+    if (!error && data && typeof data.valid === 'boolean') {
+      return {
+        code: String(data.code || code),
+        passType: (data.passType as ScanRecord['passType']) || 'unknown',
+        valid: Boolean(data.valid),
+        title: String(data.title || (data.valid ? 'Verified' : 'Invalid')),
+        subtitle: String(data.subtitle || code),
+        detail: String(data.detail || ''),
+      };
+    }
+  } catch {
+    // Fall back to local verification
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   CalendarCheck,
   Check,
+  Clock,
   Copy,
   Crown,
   Maximize2,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   Sun,
   X,
@@ -14,10 +16,22 @@ import {
 import type { MemberProfile, MembershipTier } from '../types';
 import { FIBERS_CLUB_INFO, TIER_META } from '../lib/clubData';
 import { formatEgyptianPhone } from '../lib/phone';
+import {
+  get5MinBucket,
+  getSecondsUntilNext5MinBucket,
+  mintMemberQrToken,
+} from '../lib/supabase';
 
 interface MembershipPassScreenProps {
   member: MemberProfile;
   onSwitchTier: (tier: MembershipTier) => void;
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const clamped = Math.max(0, totalSeconds);
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
@@ -26,8 +40,48 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [fullscreenQr, setFullscreenQr] = useState(false);
+  const [legacyTurnstileMode, setLegacyTurnstileMode] = useState(false);
+  const [dynamicToken, setDynamicToken] = useState<string>(
+    () => `FIB1.${member.membership_id}.${get5MinBucket()}.DEMO`
+  );
+  const [secondsLeft, setSecondsLeft] = useState<number>(() =>
+    getSecondsUntilNext5MinBucket()
+  );
+  const [refreshing, setRefreshing] = useState(false);
 
   const tierInfo = TIER_META[member.tier];
+
+  const refreshToken = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const minted = await mintMemberQrToken(member.membership_id);
+      setDynamicToken(minted.token);
+      setSecondsLeft(minted.expiresInSeconds);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [member.membership_id]);
+
+  // Mint initial token & refresh automatically whenever the 5-minute bucket rolls over
+  useEffect(() => {
+    void refreshToken();
+    let lastBucket = get5MinBucket();
+
+    const interval = window.setInterval(() => {
+      const nowBucket = get5MinBucket();
+      const remaining = getSecondsUntilNext5MinBucket();
+      setSecondsLeft(remaining);
+
+      if (nowBucket !== lastBucket) {
+        lastBucket = nowBucket;
+        void refreshToken();
+      }
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [refreshToken]);
+
+  const activeQrValue = legacyTurnstileMode ? member.membership_id : dynamicToken;
 
   const handleCopyId = async () => {
     try {
@@ -127,7 +181,7 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
             className="group relative rounded-3xl bg-white p-4 shadow-[0_14px_34px_-12px_rgba(0,0,0,0.7)] transition active:scale-[0.98]"
           >
             <QRCodeSVG
-              value={member.membership_id}
+              value={activeQrValue}
               size={184}
               bgColor="#FFFFFF"
               fgColor="#070D19"
@@ -137,8 +191,41 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
               {member.membership_id}
             </span>
           </button>
-          <p className="mt-2.5 text-[11px] text-[#94A3B8]">
-            Tap QR code for fullscreen bright-screen scanner view
+
+          {/* Ice Cyan 5-Minute Countdown Timer or Legacy Turnstile Indicator */}
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            {legacyTurnstileMode ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-500/15 px-3 py-1 text-[11px] font-semibold text-amber-300">
+                <QrCode className="h-3.5 w-3.5" />
+                Legacy Turnstile ID Mode
+              </span>
+            ) : (
+              <span
+                id="qr-refresh-countdown"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3 py-1 font-mono text-[11px] font-semibold text-[#38BDF8]"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                Refreshes in {formatCountdown(secondsLeft)}
+              </span>
+            )}
+
+            {!legacyTurnstileMode && (
+              <button
+                type="button"
+                onClick={() => void refreshToken()}
+                disabled={refreshing}
+                aria-label="Refresh QR token now"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/12 bg-[#070D19]/70 text-[#94A3B8] transition hover:text-[#38BDF8] active:scale-95"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+          </div>
+
+          <p className="mt-2 text-center text-[11px] text-[#94A3B8]">
+            {legacyTurnstileMode
+              ? 'Outputs raw membership ID for legacy turnstile scanners'
+              : 'Dynamic 5-min anti-screenshot token · Tap QR for bright screen'}
           </p>
         </div>
 
@@ -193,6 +280,34 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
             )}
           </button>
         </div>
+      </section>
+
+      {/* Legacy Turnstile Hardware Toggle */}
+      <section className="fibers-surface flex items-center justify-between gap-3 rounded-2xl p-3.5">
+        <div>
+          <p className="text-xs font-semibold text-[#F8FAFC]">
+            Legacy Turnstile Compatibility
+          </p>
+          <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+            Output static {member.membership_id} for older gate readers
+          </p>
+        </div>
+        <button
+          id="legacy-turnstile-toggle"
+          type="button"
+          role="switch"
+          aria-checked={legacyTurnstileMode}
+          onClick={() => setLegacyTurnstileMode((prev) => !prev)}
+          className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+            legacyTurnstileMode ? 'bg-[#38BDF8]' : 'bg-white/15'
+          }`}
+        >
+          <span
+            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+              legacyTurnstileMode ? 'translate-x-6' : 'translate-x-1'
+            }`}
+          />
+        </button>
       </section>
 
       {/* Tier Perks Summary */}
@@ -274,15 +389,20 @@ export const MembershipPassScreen: React.FC<MembershipPassScreenProps> = ({
             </p>
             <div className="mt-6 rounded-3xl border-2 border-slate-200 bg-white p-5 shadow-xl">
               <QRCodeSVG
-                value={member.membership_id}
+                value={activeQrValue}
                 size={240}
                 bgColor="#FFFFFF"
                 fgColor="#070D19"
                 level="H"
               />
             </div>
-            <p className="mt-5 font-mono text-lg font-bold tracking-[0.22em] text-[#070D19]">
+            <p className="mt-4 font-mono text-lg font-bold tracking-[0.22em] text-[#070D19]">
               {member.membership_id}
+            </p>
+            <p className="mt-1.5 font-mono text-xs font-semibold text-sky-600">
+              {legacyTurnstileMode
+                ? 'Legacy Turnstile ID Mode'
+                : `Dynamic QR · Refreshes in ${formatCountdown(secondsLeft)}`}
             </p>
             <p className="mt-1 text-xs text-slate-500">{FIBERS_CLUB_INFO.address}</p>
           </div>

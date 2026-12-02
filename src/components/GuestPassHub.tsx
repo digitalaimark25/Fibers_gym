@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   MessageCircle,
   MessageSquare,
   Phone,
+  ShieldCheck,
   Ticket,
   User,
   UserPlus,
@@ -24,6 +25,24 @@ interface GuestPassHubProps {
   onCreatePass: (input: { guestName: string; guestPhone: string }) => Promise<GuestPass>;
 }
 
+function formatExpiryCountdown(expiresAtIso: string, nowMs: number): {
+  expired: boolean;
+  label: string;
+} {
+  const diffMs = new Date(expiresAtIso).getTime() - nowMs;
+  if (diffMs <= 0) {
+    return { expired: true, label: 'Expired' };
+  }
+  const totalSecs = Math.floor(diffMs / 1000);
+  const hours = Math.floor(totalSecs / 3600);
+  const mins = Math.floor((totalSecs % 3600) / 60);
+  const secs = totalSecs % 60;
+  if (hours > 0) {
+    return { expired: false, label: `${hours}h ${String(mins).padStart(2, '0')}m left` };
+  }
+  return { expired: false, label: `${mins}m ${String(secs).padStart(2, '0')}s left` };
+}
+
 export const GuestPassHub: React.FC<GuestPassHubProps> = ({
   member,
   allPasses,
@@ -33,6 +52,13 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
   const [guestPhone, setGuestPhone] = useState('');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Live 1-second tick for 24-hour guest pass expiration countdowns
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const monthlyAllowance = TIER_GUEST_ALLOWANCE[member.tier];
 
@@ -86,18 +112,20 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
   };
 
   const buildInviteText = (pass: GuestPass) => {
-    const expDate = new Date(pass.expires_at).toLocaleDateString('en-EG', {
+    const expDate = new Date(pass.expires_at).toLocaleString('en-EG', {
       month: 'short',
       day: 'numeric',
-      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
     });
     return [
       `Hi ${pass.guest_name}! ${pass.member_name} invited you to train at ${FIBERS_CLUB_INFO.name} ("${FIBERS_CLUB_INFO.tagline}").`,
       `Guest Pass Code: ${pass.pass_code}`,
-      `Valid Until: ${expDate}`,
+      `Pass Type: Valid for 24 Hours • Single Entry`,
+      `Expires: ${expDate}`,
       `Address: ${FIBERS_CLUB_INFO.address}`,
       `Hours: Daily ${FIBERS_CLUB_INFO.hours}`,
-      `Show this code at Heliopolis reception for instant check-in.`,
+      `Show this static QR code at Heliopolis reception for single-entry check-in.`,
     ].join('\n');
   };
 
@@ -118,7 +146,7 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
             Guest Pass Hub
           </h1>
           <p className="text-xs text-[#94A3B8]">
-            Invite friends to Fibers Club — Heliopolis
+            Static 24-hour single-entry passes · Heliopolis
           </p>
         </div>
         <span className="rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3 py-1 text-xs font-semibold text-[#38BDF8]">
@@ -163,11 +191,16 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
         aria-label="Issue New Guest Pass"
         className="fibers-surface rounded-3xl p-4"
       >
-        <div className="flex items-center gap-2">
-          <UserPlus className="h-4 w-4 text-[#38BDF8]" />
-          <h2 className="font-display text-sm font-bold text-[#F8FAFC]">
-            Create Named Guest Pass
-          </h2>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <UserPlus className="h-4 w-4 text-[#38BDF8]" />
+            <h2 className="font-display text-sm font-bold text-[#F8FAFC]">
+              Create 24-Hour Guest Pass
+            </h2>
+          </div>
+          <span className="rounded-full border border-[#EAB308]/30 bg-[#EAB308]/10 px-2 py-0.5 text-[10px] font-semibold text-[#EAB308]">
+            Single Entry
+          </span>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-3.5 space-y-3">
@@ -232,9 +265,9 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
           >
             <Ticket className="h-4 w-4" />
             {creating
-              ? 'Generating Pass...'
+              ? 'Generating Static Pass...'
               : remaining > 0
-                ? 'Generate QR Guest Pass'
+                ? 'Generate 24h Static QR Pass'
                 : 'Monthly Allowance Reached'}
           </button>
         </form>
@@ -248,16 +281,27 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
 
         {myPasses.length === 0 ? (
           <div className="fibers-surface rounded-2xl p-5 text-center text-xs text-[#94A3B8]">
-            No guest passes issued yet. Create one above to share a WhatsApp or SMS invite.
+            No guest passes issued yet. Create one above to share a 24-hour WhatsApp or SMS invite.
           </div>
         ) : (
           <div className="space-y-3">
             {myPasses.map((pass) => {
-              const expLabel = new Date(pass.expires_at).toLocaleDateString('en-EG', {
-                month: 'short',
-                day: 'numeric',
-              });
               const isRedeemed = pass.status === 'redeemed';
+              const countdown = formatExpiryCountdown(pass.expires_at, nowMs);
+              const isExpired = !isRedeemed && (pass.status === 'expired' || countdown.expired);
+
+              const statusBadge = isRedeemed
+                ? 'border-white/15 bg-white/8 text-[#94A3B8]'
+                : isExpired
+                  ? 'border-rose-500/30 bg-rose-500/15 text-rose-300'
+                  : 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300';
+
+              const statusText = isRedeemed
+                ? 'redeemed'
+                : isExpired
+                  ? 'expired'
+                  : 'active';
+
               return (
                 <article
                   key={pass.id}
@@ -278,25 +322,36 @@ export const GuestPassHub: React.FC<GuestPassHubProps> = ({
                           {pass.guest_name}
                         </p>
                         <span
-                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                            isRedeemed
-                              ? 'border-white/15 bg-white/8 text-[#94A3B8]'
-                              : 'border-emerald-400/30 bg-emerald-500/15 text-emerald-300'
-                          }`}
+                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${statusBadge}`}
                         >
-                          {pass.status}
+                          {statusText}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-[#94A3B8]">
                         {formatEgyptianPhone(pass.guest_phone)}
                       </p>
+
+                      {/* Valid for 24 Hours • Single Entry Badge */}
+                      <div className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#38BDF8]">
+                        <ShieldCheck className="h-3 w-3" />
+                        Valid for 24 Hours • Single Entry
+                      </div>
+
                       <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <span className="rounded-lg bg-[#070D19]/85 px-2 py-0.5 font-mono text-xs font-bold text-[#38BDF8]">
+                        <span className="rounded-lg bg-[#070D19]/85 px-2 py-0.5 font-mono text-xs font-bold text-[#F8FAFC]">
                           {pass.pass_code}
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[#94A3B8]">
+                        <span
+                          className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium ${
+                            isRedeemed
+                              ? 'text-[#94A3B8]'
+                              : isExpired
+                                ? 'text-rose-300'
+                                : 'text-[#EAB308]'
+                          }`}
+                        >
                           <Clock className="h-3 w-3" />
-                          Exp {expLabel}
+                          {isRedeemed ? 'Used' : countdown.label}
                         </span>
                       </div>
                     </div>
