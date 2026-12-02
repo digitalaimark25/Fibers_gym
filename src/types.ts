@@ -66,3 +66,12 @@ export interface ScanRecord {
   detail: string;
   timestamp: string;
 }
+
+export interface ActiveSession {
+  id: string;
+  pass_code: string;
+  holder_name: string;
+  session_type: 'member' | 'guest' | 'recovery';
+  checked_in_at: string;
+  expires_at: string;
+}

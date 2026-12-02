@@ -141,3 +141,35 @@ begin
     alter publication supabase_realtime add table public.recovery_bookings;
   end if;
 end $$;
+
+-- ----------------------------------------------------------------------------
+-- 5. active_sessions (automatic 75-minute floor occupancy sessions)
+-- ----------------------------------------------------------------------------
+create table if not exists public.active_sessions (
+  id uuid primary key default gen_random_uuid(),
+  pass_code text not null,
+  holder_name text not null,
+  session_type text not null check (session_type in ('member', 'guest', 'recovery')),
+  checked_in_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '75 minutes')
+);
+
+create index if not exists idx_active_sessions_expires_at
+  on public.active_sessions (expires_at);
+create index if not exists idx_active_sessions_pass_code
+  on public.active_sessions (pass_code);
+
+alter table public.active_sessions enable row level security;
+
+drop policy if exists "demo_active_sessions_all" on public.active_sessions;
+create policy "demo_active_sessions_all" on public.active_sessions for all using (true) with check (true);
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_publication_tables
+    where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'active_sessions'
+  ) then
+    alter publication supabase_realtime add table public.active_sessions;
+  end if;
+end $$;

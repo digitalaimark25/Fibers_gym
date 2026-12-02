@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   Clock,
   Flame,
@@ -12,6 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  ActiveSession,
   GuestPass,
   MemberProfile,
   RecoveryBooking,
@@ -30,7 +32,9 @@ import {
   getAllKnownMembers,
   getScanHistory,
   isSupabaseConfigured,
+  pruneExpiredActiveSessions,
   redeemGuestPass,
+  registerActiveSession,
   updateRecoveryBookingStatus,
   verifyQrViaEdgeFunction,
 } from '../lib/supabase';
@@ -40,6 +44,7 @@ interface StaffScannerViewProps {
   currentMember: MemberProfile;
   guestPasses: GuestPass[];
   recoveryBookings: RecoveryBooking[];
+  activeSessions: ActiveSession[];
   onDataMutated: () => Promise<void>;
 }
 
@@ -47,12 +52,26 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
   currentMember,
   guestPasses,
   recoveryBookings,
+  activeSessions,
   onDataMutated,
 }) => {
   const [manualCode, setManualCode] = useState('');
   const [lastResult, setLastResult] = useState<ScanRecord | null>(null);
   const [history, setHistory] = useState<ScanRecord[]>(() => getScanHistory());
   const [verifying, setVerifying] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const tick = window.setInterval(() => {
+      setNowMs(Date.now());
+      void pruneExpiredActiveSessions().then((res) => {
+        if (res.expiredCount > 0) {
+          void onDataMutated();
+        }
+      });
+    }, 15_000);
+    return () => window.clearInterval(tick);
+  }, [onDataMutated]);
 
   const verifyCode = async (rawInput: string) => {
     const code = rawInput.trim().toUpperCase();
@@ -72,7 +91,7 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
             timestamp: nowIso,
             ...remote,
           };
-          if (remote.valid && (remote.passType === 'guest' || remote.passType === 'recovery')) {
+          if (remote.valid) {
             await onDataMutated();
           }
         }
@@ -130,6 +149,12 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
                   : undefined);
 
               if (found) {
+                const sess = await registerActiveSession({
+                  passCode: found.membership_id,
+                  holderName: found.full_name,
+                  sessionType: 'member',
+                });
+                await onDataMutated();
                 record = {
                   id: `scan-${Date.now()}`,
                   code: found.membership_id,
@@ -137,7 +162,9 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
                   valid: true,
                   title: 'Member Access Granted',
                   subtitle: `${found.full_name} · Fibers ${found.tier}`,
-                  detail: `Verified Dynamic 5m QR · Renews ${found.renewal_date}`,
+                  detail: sess.added
+                    ? `Verified Dynamic 5m QR · +1 Live Occupancy (75m session)`
+                    : `Verified Dynamic 5m QR · 75m floor session already active`,
                   timestamp: nowIso,
                 };
               } else {
@@ -195,6 +222,11 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
             };
           } else {
             await updateRecoveryBookingStatus(booking.booking_code, 'checked_in');
+            const sess = await registerActiveSession({
+              passCode: booking.booking_code,
+              holderName: booking.member_name,
+              sessionType: 'recovery',
+            });
             await onDataMutated();
             record = {
               id: `scan-${Date.now()}`,
@@ -203,7 +235,9 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
               valid: true,
               title: 'Recovery Check-In Approved',
               subtitle: `${booking.member_name} · ${RECOVERY_FACILITIES[booking.facility].name}`,
-              detail: `${formatReadableDate(booking.booking_date)} · ${formatSlotLabel(booking.time_slot)} (30 min) — Marked Checked In`,
+              detail: sess.added
+                ? `${formatReadableDate(booking.booking_date)} · ${formatSlotLabel(booking.time_slot)} · +1 Live Occupancy (75m)`
+                : `${formatReadableDate(booking.booking_date)} · ${formatSlotLabel(booking.time_slot)} — Marked Checked In`,
               timestamp: nowIso,
             };
           }
@@ -251,6 +285,11 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
             };
           } else {
             await redeemGuestPass(pass.pass_code);
+            const sess = await registerActiveSession({
+              passCode: pass.pass_code,
+              holderName: pass.guest_name,
+              sessionType: 'guest',
+            });
             await onDataMutated();
             record = {
               id: `scan-${Date.now()}`,
@@ -259,7 +298,9 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
               valid: true,
               title: 'Guest Pass Redeemed',
               subtitle: `${pass.guest_name} · Hosted by ${pass.member_name}`,
-              detail: `${pass.tier_at_issue} 24h Single-Entry Approved — Marked Redeemed`,
+              detail: sess.added
+                ? `${pass.tier_at_issue} 24h Single-Entry · +1 Live Occupancy (75m)`
+                : `${pass.tier_at_issue} 24h Single-Entry Approved — Marked Redeemed`,
               timestamp: nowIso,
             };
           }
@@ -274,6 +315,12 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
               : undefined);
 
           if (found) {
+            const sess = await registerActiveSession({
+              passCode: found.membership_id,
+              holderName: found.full_name,
+              sessionType: 'member',
+            });
+            await onDataMutated();
             record = {
               id: `scan-${Date.now()}`,
               code: found.membership_id,
@@ -281,7 +328,9 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
               valid: true,
               title: 'Member Access Granted (Legacy ID)',
               subtitle: `${found.full_name} · Fibers ${found.tier}`,
-              detail: `ID ${found.membership_id} · Renews ${found.renewal_date}`,
+              detail: sess.added
+                ? `ID ${found.membership_id} · +1 Live Occupancy (75m session)`
+                : `ID ${found.membership_id} · 75m floor session already active`,
               timestamp: nowIso,
             };
           } else {
@@ -460,6 +509,53 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
             </button>
           )}
         </div>
+      </section>
+
+      {/* Active 75-Min Floor Sessions */}
+      <section aria-label="Active 75-Min Floor Sessions" className="space-y-2.5">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="flex items-center gap-1.5 font-display text-xs font-semibold tracking-[0.12em] text-[#94A3B8] uppercase">
+            <Activity className="h-3.5 w-3.5 text-[#38BDF8]" />
+            Active 75-Min Floor Sessions
+          </h2>
+          <span className="rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/12 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#38BDF8]">
+            {activeSessions.length} on floor
+          </span>
+        </div>
+
+        {activeSessions.length === 0 ? (
+          <div className="fibers-surface rounded-2xl p-3.5 text-center text-xs text-[#94A3B8]">
+            No active 75-minute floor sessions yet. Scanning any valid QR adds +1 occupancy.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {activeSessions.map((sess) => {
+              const minsLeft = Math.max(
+                1,
+                Math.ceil((new Date(sess.expires_at).getTime() - nowMs) / 60_000)
+              );
+              return (
+                <div
+                  key={sess.id}
+                  className="fibers-surface flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-[#F8FAFC]">
+                      {sess.holder_name}
+                    </p>
+                    <p className="text-[10.5px] text-[#94A3B8]">
+                      <span className="font-mono text-[#38BDF8]">{sess.pass_code}</span> ·{' '}
+                      <span className="uppercase">{sess.session_type}</span>
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full border border-[#EAB308]/30 bg-[#EAB308]/12 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#EAB308]">
+                    {minsLeft}m left
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {/* Live Recent Scans History */}

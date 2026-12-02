@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  FastForward,
   Flame,
   MapPin,
   QrCode,
@@ -12,7 +13,13 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { AppTab, GymStatus, MemberProfile, RecoveryBooking } from '../types';
+import type {
+  ActiveSession,
+  AppTab,
+  GymStatus,
+  MemberProfile,
+  RecoveryBooking,
+} from '../types';
 import {
   FIBERS_CLUB_INFO,
   formatSlotLabel,
@@ -24,26 +31,36 @@ interface HomeDashboardProps {
   member: MemberProfile;
   gymStatus: GymStatus;
   myBookings: RecoveryBooking[];
+  activeSessions: ActiveSession[];
   remainingGuestPasses: number;
   onNavigate: (tab: AppTab) => void;
   onUpdateGymStatus: (
     patch: Partial<Pick<GymStatus, 'is_open' | 'current_capacity'>>
   ) => Promise<void>;
+  onFastForwardSessions: () => Promise<void>;
 }
 
 export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   member,
   gymStatus,
   myBookings,
+  activeSessions,
   remainingGuestPasses,
   onNavigate,
   onUpdateGymStatus,
+  onFastForwardSessions,
 }) => {
   const [simOpen, setSimOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [draftCapacity, setDraftCapacity] = useState(gymStatus.current_capacity);
   const isDraggingRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const tick = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(tick);
+  }, []);
 
   useEffect(() => {
     if (!isDraggingRef.current) {
@@ -447,6 +464,62 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                 className="min-h-10 rounded-xl border border-amber-400/25 bg-amber-500/10 text-xs font-semibold text-amber-300 active:scale-95"
               >
                 Busy (84%)
+              </button>
+            </div>
+
+            {/* Active 75-Min Floor Sessions + Fast-Forward +75m (Demo) */}
+            <div className="space-y-2.5 rounded-2xl border border-white/10 bg-[#070D19]/70 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#F8FAFC]">
+                  Active 75-Min Floor Sessions
+                </span>
+                <span className="rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/12 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-[#38BDF8]">
+                  {activeSessions.length} active
+                </span>
+              </div>
+
+              {activeSessions.length > 0 ? (
+                <div className="max-h-32 space-y-1.5 overflow-y-auto">
+                  {activeSessions.map((sess) => {
+                    const minsLeft = Math.max(
+                      1,
+                      Math.ceil((new Date(sess.expires_at).getTime() - nowMs) / 60_000)
+                    );
+                    return (
+                      <div
+                        key={sess.id}
+                        className="flex items-center justify-between rounded-xl border border-white/8 bg-[#0E1A2F]/80 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0 truncate">
+                          <span className="font-semibold text-[#F8FAFC]">
+                            {sess.holder_name}
+                          </span>
+                          <span className="ml-1.5 text-[10px] text-[#94A3B8] uppercase">
+                            ({sess.session_type})
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10.5px] font-semibold text-[#EAB308]">
+                          {minsLeft}m left
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-[#94A3B8]">
+                  Scan any QR in Staff to start a 75-min floor session (+1 occupancy).
+                </p>
+              )}
+
+              <button
+                id="fast-forward-75m-btn"
+                type="button"
+                disabled={updating}
+                onClick={() => void onFastForwardSessions()}
+                className="flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#EAB308]/35 bg-[#EAB308]/12 px-3 text-xs font-semibold text-[#EAB308] transition active:scale-95 disabled:opacity-50"
+              >
+                <FastForward className="h-3.5 w-3.5" />
+                Fast-Forward +75m (Demo)
               </button>
             </div>
 

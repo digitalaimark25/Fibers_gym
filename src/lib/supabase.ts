@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
+  ActiveSession,
   GuestPass,
   GymStatus,
   MemberProfile,
@@ -42,6 +43,7 @@ export const STORAGE_KEYS = {
   GUEST_PASSES: 'fibers_heliopolis_guest_passes',
   RECOVERY_BOOKINGS: 'fibers_heliopolis_recovery_bookings',
   SCAN_HISTORY: 'fibers_heliopolis_scan_history',
+  ACTIVE_SESSIONS: 'fibers_heliopolis_active_sessions',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -560,24 +562,197 @@ export async function verifyQrViaEdgeFunction(
 }
 
 // ---------------------------------------------------------------------------
+// 75-Minute Automatic Floor Occupancy Sessions
+// ---------------------------------------------------------------------------
+export const SESSION_DURATION_MS = 75 * 60 * 1000;
+
+export async function fetchActiveSessions(): Promise<ActiveSession[]> {
+  const nowMs = Date.now();
+  const local = readJson<ActiveSession[]>(STORAGE_KEYS.ACTIVE_SESSIONS, []).filter(
+    (s) => new Date(s.expires_at).getTime() > nowMs
+  );
+
+  if (!supabase) return local;
+
+  try {
+    const nowIso = new Date(nowMs).toISOString();
+    const { data, error } = await supabase
+      .from('active_sessions')
+      .select('*')
+      .gt('expires_at', nowIso)
+      .order('checked_in_at', { ascending: false });
+    if (!error && data) {
+      const sessions = data as ActiveSession[];
+      writeJson(STORAGE_KEYS.ACTIVE_SESSIONS, sessions);
+      return sessions;
+    }
+  } catch {
+    // fallback to local
+  }
+  return local;
+}
+
+export async function registerActiveSession(input: {
+  passCode: string;
+  holderName: string;
+  sessionType: ActiveSession['session_type'];
+}): Promise<{
+  added: boolean;
+  session: ActiveSession;
+  activeSessions: ActiveSession[];
+}> {
+  const normalizedCode = input.passCode.trim().toUpperCase();
+  const nowMs = Date.now();
+  const existingList = await fetchActiveSessions();
+  const existing = existingList.find(
+    (s) =>
+      s.pass_code.toUpperCase() === normalizedCode &&
+      new Date(s.expires_at).getTime() > nowMs
+  );
+
+  if (existing) {
+    return { added: false, session: existing, activeSessions: existingList };
+  }
+
+  const newSession: ActiveSession = {
+    id: crypto.randomUUID ? crypto.randomUUID() : `sess-${nowMs}`,
+    pass_code: normalizedCode,
+    holder_name: input.holderName,
+    session_type: input.sessionType,
+    checked_in_at: new Date(nowMs).toISOString(),
+    expires_at: new Date(nowMs + SESSION_DURATION_MS).toISOString(),
+  };
+
+  const nextSessions = [newSession, ...existingList];
+  writeJson(STORAGE_KEYS.ACTIVE_SESSIONS, nextSessions);
+
+  if (supabase) {
+    try {
+      await supabase.from('active_sessions').insert(newSession);
+    } catch {
+      // local already saved
+    }
+  }
+
+  const gym = await fetchGymStatus();
+  const nextCap = Math.min(
+    gym.max_capacity,
+    Math.max(nextSessions.length, gym.current_capacity + 1)
+  );
+  await updateGymStatus({ current_capacity: nextCap });
+
+  return { added: true, session: newSession, activeSessions: nextSessions };
+}
+
+export async function pruneExpiredActiveSessions(): Promise<{
+  expiredCount: number;
+  activeSessions: ActiveSession[];
+  gymStatus?: GymStatus;
+}> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  let currentList = readJson<ActiveSession[]>(STORAGE_KEYS.ACTIVE_SESSIONS, []);
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('active_sessions')
+        .select('*')
+        .order('checked_in_at', { ascending: false });
+      if (!error && data) {
+        currentList = data as ActiveSession[];
+      }
+    } catch {
+      // use local list
+    }
+  }
+
+  const stillActive = currentList.filter(
+    (s) => new Date(s.expires_at).getTime() > nowMs
+  );
+  const expired = currentList.filter(
+    (s) => new Date(s.expires_at).getTime() <= nowMs
+  );
+
+  if (expired.length === 0) {
+    return { expiredCount: 0, activeSessions: stillActive };
+  }
+
+  writeJson(STORAGE_KEYS.ACTIVE_SESSIONS, stillActive);
+
+  if (supabase) {
+    try {
+      await supabase.from('active_sessions').delete().lte('expires_at', nowIso);
+    } catch {
+      // local already pruned
+    }
+  }
+
+  const gym = await fetchGymStatus();
+  const nextCap = Math.max(0, gym.current_capacity - expired.length);
+  const updatedGym = await updateGymStatus({ current_capacity: nextCap });
+
+  return {
+    expiredCount: expired.length,
+    activeSessions: stillActive,
+    gymStatus: updatedGym,
+  };
+}
+
+export async function fastForwardActiveSessionsDemo(): Promise<{
+  expiredCount: number;
+  activeSessions: ActiveSession[];
+  gymStatus: GymStatus;
+}> {
+  const currentActive = await fetchActiveSessions();
+  const count = currentActive.length;
+
+  writeJson(STORAGE_KEYS.ACTIVE_SESSIONS, []);
+
+  if (supabase && count > 0) {
+    try {
+      const ids = currentActive.map((s) => s.id);
+      await supabase.from('active_sessions').delete().in('id', ids);
+    } catch {
+      // local already cleared
+    }
+  }
+
+  const gym = await fetchGymStatus();
+  const decrement = count > 0 ? count : gym.current_capacity > 0 ? 1 : 0;
+  const updatedGym = await updateGymStatus({
+    current_capacity: Math.max(0, gym.current_capacity - decrement),
+  });
+
+  return {
+    expiredCount: decrement,
+    activeSessions: [],
+    gymStatus: updatedGym,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Realtime Subscriptions (Supabase Realtime + localStorage sync)
 // ---------------------------------------------------------------------------
 export function subscribeClubRealtime(callbacks: {
   onGymStatusChange?: () => void;
   onGuestPassesChange?: () => void;
   onRecoveryBookingsChange?: () => void;
+  onActiveSessionsChange?: () => void;
 }): () => void {
   const handleLocalSync = (e: Event) => {
     const key = (e as CustomEvent<{ key?: string }>).detail?.key;
     if (key === STORAGE_KEYS.GYM_STATUS) callbacks.onGymStatusChange?.();
     if (key === STORAGE_KEYS.GUEST_PASSES) callbacks.onGuestPassesChange?.();
     if (key === STORAGE_KEYS.RECOVERY_BOOKINGS) callbacks.onRecoveryBookingsChange?.();
+    if (key === STORAGE_KEYS.ACTIVE_SESSIONS) callbacks.onActiveSessionsChange?.();
   };
 
   const handleStorageEvent = (e: StorageEvent) => {
     if (e.key === STORAGE_KEYS.GYM_STATUS) callbacks.onGymStatusChange?.();
     if (e.key === STORAGE_KEYS.GUEST_PASSES) callbacks.onGuestPassesChange?.();
     if (e.key === STORAGE_KEYS.RECOVERY_BOOKINGS) callbacks.onRecoveryBookingsChange?.();
+    if (e.key === STORAGE_KEYS.ACTIVE_SESSIONS) callbacks.onActiveSessionsChange?.();
   };
 
   window.addEventListener('fibers:storage-sync', handleLocalSync);
@@ -601,6 +776,11 @@ export function subscribeClubRealtime(callbacks: {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'recovery_bookings' },
         () => callbacks.onRecoveryBookingsChange?.()
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'active_sessions' },
+        () => callbacks.onActiveSessionsChange?.()
       )
       .subscribe();
   }

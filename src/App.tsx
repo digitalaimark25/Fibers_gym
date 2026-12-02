@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { LogOut, Wifi, WifiOff } from 'lucide-react';
 import type {
+  ActiveSession,
   AppTab,
   GuestPass,
   GymStatus,
@@ -17,11 +18,14 @@ import {
 import {
   createGuestPass,
   createRecoveryBooking,
+  fastForwardActiveSessionsDemo,
+  fetchActiveSessions,
   fetchGuestPasses,
   fetchGymStatus,
   fetchRecoveryBookings,
   getStoredSession,
   isSupabaseConfigured,
+  pruneExpiredActiveSessions,
   saveStoredSession,
   signOutMember,
   subscribeClubRealtime,
@@ -44,16 +48,19 @@ export const App: React.FC = () => {
   const [gymStatus, setGymStatus] = useState<GymStatus>(DEFAULT_GYM_STATUS);
   const [guestPasses, setGuestPasses] = useState<GuestPass[]>([]);
   const [recoveryBookings, setRecoveryBookings] = useState<RecoveryBooking[]>([]);
+  const [activeSessions, setActiveSessions] = useState<ActiveSession[]>([]);
 
   const loadClubData = useCallback(async () => {
-    const [status, passes, bookings] = await Promise.all([
+    const [status, passes, bookings, sessions] = await Promise.all([
       fetchGymStatus(),
       fetchGuestPasses(),
       fetchRecoveryBookings(),
+      fetchActiveSessions(),
     ]);
     setGymStatus(status);
     setGuestPasses(passes);
     setRecoveryBookings(bookings);
+    setActiveSessions(sessions);
   }, []);
 
   useEffect(() => {
@@ -70,9 +77,23 @@ export const App: React.FC = () => {
       onRecoveryBookingsChange: () => {
         void fetchRecoveryBookings().then(setRecoveryBookings);
       },
+      onActiveSessionsChange: () => {
+        void fetchActiveSessions().then(setActiveSessions);
+      },
     });
 
-    return unsubscribe;
+    // 15-second interval check to expire 75-minute floor sessions automatically
+    const pruneInterval = window.setInterval(() => {
+      void pruneExpiredActiveSessions().then((res) => {
+        setActiveSessions(res.activeSessions);
+        if (res.gymStatus) setGymStatus(res.gymStatus);
+      });
+    }, 15_000);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(pruneInterval);
+    };
   }, [member, loadClubData]);
 
   const handleUpdateGymStatus = async (
@@ -80,6 +101,12 @@ export const App: React.FC = () => {
   ) => {
     const next = await updateGymStatus(patch);
     setGymStatus(next);
+  };
+
+  const handleFastForwardSessions = async () => {
+    const res = await fastForwardActiveSessionsDemo();
+    setActiveSessions(res.activeSessions);
+    setGymStatus(res.gymStatus);
   };
 
   const handleSwitchTier = (tier: MembershipTier) => {
@@ -235,9 +262,11 @@ export const App: React.FC = () => {
               member={member}
               gymStatus={gymStatus}
               myBookings={myBookings}
+              activeSessions={activeSessions}
               remainingGuestPasses={remainingGuestPasses}
               onNavigate={setActiveTab}
               onUpdateGymStatus={handleUpdateGymStatus}
+              onFastForwardSessions={handleFastForwardSessions}
             />
           )}
 
@@ -270,6 +299,7 @@ export const App: React.FC = () => {
               currentMember={member}
               guestPasses={guestPasses}
               recoveryBookings={recoveryBookings}
+              activeSessions={activeSessions}
               onDataMutated={loadClubData}
             />
           )}

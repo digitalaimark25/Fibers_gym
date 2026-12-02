@@ -1,5 +1,5 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
+import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -7,6 +7,7 @@ const corsHeaders = {
 };
 
 const BUCKET_MS = 300_000; // 5 minutes
+const SESSION_MS = 75 * 60 * 1000; // 75 minutes
 
 async function computeHmac8(secret: string, payload: string): Promise<string> {
   const enc = new TextEncoder();
@@ -24,6 +25,62 @@ async function computeHmac8(secret: string, payload: string): Promise<string> {
     .join('')
     .slice(0, 8)
     .toUpperCase();
+}
+
+async function registerActiveSession(
+  supabase: SupabaseClient,
+  input: {
+    passCode: string;
+    holderName: string;
+    sessionType: 'member' | 'guest' | 'recovery';
+  }
+): Promise<{ added: boolean; activeCount: number }> {
+  const nowIso = new Date().toISOString();
+  const { data: existing } = await supabase
+    .from('active_sessions')
+    .select('id')
+    .eq('pass_code', input.passCode)
+    .gt('expires_at', nowIso)
+    .maybeSingle();
+
+  let added = false;
+  if (!existing) {
+    const expiresIso = new Date(Date.now() + SESSION_MS).toISOString();
+    await supabase.from('active_sessions').insert({
+      pass_code: input.passCode,
+      holder_name: input.holderName,
+      session_type: input.sessionType,
+      checked_in_at: nowIso,
+      expires_at: expiresIso,
+    });
+    added = true;
+  }
+
+  const { count } = await supabase
+    .from('active_sessions')
+    .select('id', { count: 'exact', head: true })
+    .gt('expires_at', nowIso);
+
+  const activeCount = count ?? (added ? 1 : 0);
+
+  if (added) {
+    const { data: gymRow } = await supabase
+      .from('gym_status')
+      .select('current_capacity, max_capacity')
+      .eq('id', 1)
+      .maybeSingle();
+
+    const currentCap = Number(gymRow?.current_capacity ?? 0);
+    const maxCap = Number(gymRow?.max_capacity ?? 140);
+    const nextCap = Math.min(maxCap, Math.max(activeCount, currentCap + 1));
+
+    await supabase
+      .from('gym_status')
+      .update({ current_capacity: nextCap, updated_at: nowIso })
+      .eq('id', 1);
+  }
+
+  return { added, activeCount };
 }
 
 serve(async (req) => {
@@ -66,7 +123,6 @@ serve(async (req) => {
       const tokenBucket = Number(bucketStr);
       const currentBucket = Math.floor(Date.now() / BUCKET_MS);
 
-      // ±1 bucket grace window (up to 10 minutes tolerance for clock drift/gate queues)
       if (!Number.isFinite(tokenBucket) || Math.abs(currentBucket - tokenBucket) > 1) {
         return new Response(
           JSON.stringify({
@@ -113,14 +169,24 @@ serve(async (req) => {
         );
       }
 
+      const sessionRes = await registerActiveSession(supabase, {
+        passCode: profile.membership_id,
+        holderName: profile.full_name,
+        sessionType: 'member',
+      });
+
       return new Response(
         JSON.stringify({
           valid: true,
           passType: 'member',
           code: profile.membership_id,
+          holderName: profile.full_name,
+          sessionAdded: sessionRes.added,
           title: 'Member Access Granted',
           subtitle: `${profile.full_name} · Fibers ${profile.tier}`,
-          detail: `Verified Dynamic 5m QR · Renews ${profile.renewal_date}`,
+          detail: sessionRes.added
+            ? `Verified Dynamic 5m QR · +1 Live Occupancy (75m session)`
+            : `Verified Dynamic 5m QR · 75m floor session already active`,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -160,8 +226,7 @@ serve(async (req) => {
         );
       }
 
-      const nowMs = Date.now();
-      if (nowMs >= new Date(pass.expires_at).getTime()) {
+      if (Date.now() >= new Date(pass.expires_at).getTime()) {
         return new Response(
           JSON.stringify({
             valid: false,
@@ -179,14 +244,24 @@ serve(async (req) => {
         .update({ status: 'redeemed' })
         .eq('id', pass.id);
 
+      const sessionRes = await registerActiveSession(supabase, {
+        passCode: pass.pass_code,
+        holderName: pass.guest_name,
+        sessionType: 'guest',
+      });
+
       return new Response(
         JSON.stringify({
           valid: true,
           passType: 'guest',
           code: pass.pass_code,
+          holderName: pass.guest_name,
+          sessionAdded: sessionRes.added,
           title: 'Guest Pass Redeemed',
           subtitle: `${pass.guest_name} · Hosted by ${pass.member_name}`,
-          detail: `${pass.tier_at_issue} 24h Single-Entry Approved — Marked Redeemed`,
+          detail: sessionRes.added
+            ? `${pass.tier_at_issue} 24h Single-Entry · +1 Live Occupancy (75m session)`
+            : `${pass.tier_at_issue} 24h Single-Entry Approved`,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -231,14 +306,24 @@ serve(async (req) => {
         .update({ status: 'checked_in' })
         .eq('id', booking.id);
 
+      const sessionRes = await registerActiveSession(supabase, {
+        passCode: booking.booking_code,
+        holderName: booking.member_name,
+        sessionType: 'recovery',
+      });
+
       return new Response(
         JSON.stringify({
           valid: true,
           passType: 'recovery',
           code: booking.booking_code,
+          holderName: booking.member_name,
+          sessionAdded: sessionRes.added,
           title: 'Recovery Check-In Approved',
           subtitle: `${booking.member_name} · ${booking.facility}`,
-          detail: `${booking.booking_date} · ${booking.time_slot} — Marked Checked In`,
+          detail: sessionRes.added
+            ? `${booking.booking_date} · ${booking.time_slot} · +1 Live Occupancy (75m session)`
+            : `${booking.booking_date} · ${booking.time_slot} — Marked Checked In`,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -252,14 +337,24 @@ serve(async (req) => {
       .maybeSingle();
 
     if (legacyProfile) {
+      const sessionRes = await registerActiveSession(supabase, {
+        passCode: legacyProfile.membership_id,
+        holderName: legacyProfile.full_name,
+        sessionType: 'member',
+      });
+
       return new Response(
         JSON.stringify({
           valid: true,
           passType: 'member',
           code: legacyProfile.membership_id,
+          holderName: legacyProfile.full_name,
+          sessionAdded: sessionRes.added,
           title: 'Member Access Granted (Legacy ID)',
           subtitle: `${legacyProfile.full_name} · Fibers ${legacyProfile.tier}`,
-          detail: `ID ${legacyProfile.membership_id} · Renews ${legacyProfile.renewal_date}`,
+          detail: sessionRes.added
+            ? `ID ${legacyProfile.membership_id} · +1 Live Occupancy (75m session)`
+            : `ID ${legacyProfile.membership_id} · 75m floor session already active`,
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
