@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -41,9 +41,24 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
 }) => {
   const [simOpen, setSimOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [draftCapacity, setDraftCapacity] = useState(gymStatus.current_capacity);
+  const isDraggingRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!isDraggingRef.current) {
+      setDraftCapacity(gymStatus.current_capacity);
+    }
+  }, [gymStatus.current_capacity]);
+
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    };
+  }, []);
 
   const occupancy = getOccupancyMeta(
-    gymStatus.current_capacity,
+    draftCapacity,
     gymStatus.max_capacity
   );
 
@@ -70,12 +85,32 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   const handleSimUpdate = async (
     patch: Partial<Pick<GymStatus, 'is_open' | 'current_capacity'>>
   ) => {
+    if (typeof patch.current_capacity === 'number') {
+      setDraftCapacity(patch.current_capacity);
+    }
     setUpdating(true);
     try {
       await onUpdateGymStatus(patch);
     } finally {
       setUpdating(false);
     }
+  };
+
+  const handleSliderChange = (nextVal: number) => {
+    setDraftCapacity(nextVal);
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      void onUpdateGymStatus({ current_capacity: nextVal });
+    }, 180);
+  };
+
+  const commitSliderNow = (val: number) => {
+    isDraggingRef.current = false;
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    void onUpdateGymStatus({ current_capacity: val });
   };
 
   const firstName = member.full_name.split(' ')[0];
@@ -157,7 +192,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               </span>
               <span className="text-xs text-[#94A3B8]">
                 {gymStatus.is_open
-                  ? `${gymStatus.current_capacity} / ${gymStatus.max_capacity} members`
+                  ? `${draftCapacity} / ${gymStatus.max_capacity} members`
                   : 'Club closed'}
               </span>
             </div>
@@ -176,7 +211,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
         {/* Animated Occupancy Bar */}
         <div className="mt-4 h-3 w-full overflow-hidden rounded-full bg-[#070D19] p-0.5 ring-1 ring-white/10">
           <div
-            className={`h-full rounded-full bg-gradient-to-r transition-all duration-700 ease-out ${
+            className={`h-full rounded-full bg-gradient-to-r transition-all duration-150 ease-out ${
               gymStatus.is_open ? occupancy.barClass : 'from-slate-600 to-slate-700'
             }`}
             style={{ width: `${gymStatus.is_open ? Math.max(4, occupancy.pct) : 0}%` }}
@@ -362,7 +397,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                   Members Inside
                 </span>
                 <span className="font-mono font-semibold text-[#F8FAFC]">
-                  {gymStatus.current_capacity} / {gymStatus.max_capacity}
+                  {draftCapacity} / {gymStatus.max_capacity}
                 </span>
               </div>
               <input
@@ -370,11 +405,18 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
                 type="range"
                 min={0}
                 max={gymStatus.max_capacity}
-                value={gymStatus.current_capacity}
-                onChange={(e) =>
-                  handleSimUpdate({ current_capacity: Number(e.target.value) })
+                value={draftCapacity}
+                onPointerDown={() => {
+                  isDraggingRef.current = true;
+                }}
+                onPointerUp={(e) =>
+                  commitSliderNow(Number((e.target as HTMLInputElement).value))
                 }
-                className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-[#070D19] accent-[#38BDF8]"
+                onTouchEnd={(e) =>
+                  commitSliderNow(Number((e.target as HTMLInputElement).value))
+                }
+                onChange={(e) => handleSliderChange(Number(e.target.value))}
+                className="h-3 w-full cursor-pointer appearance-none rounded-lg bg-[#070D19] accent-[#38BDF8] touch-none"
               />
             </div>
 
