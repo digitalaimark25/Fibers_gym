@@ -31,39 +31,79 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
     }
   };
 
+  const handleDecoded = (decodedText: string) => {
+    const cleaned = decodedText.trim();
+    const now = Date.now();
+    // Debounce duplicate consecutive scans of the same code (2.5s window)
+    if (
+      cleaned === lastCodeRef.current.code &&
+      now - lastCodeRef.current.at < 2500
+    ) {
+      return;
+    }
+    lastCodeRef.current = { code: cleaned, at: now };
+    onScanCode(cleaned);
+  };
+
   const startCamera = async () => {
     setCameraError(null);
     setStarting(true);
     try {
       await stopCamera();
+      // Reveal container BEFORE starting html5-qrcode so video/canvas never measures 0x0 on iOS
+      setActive(true);
+      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
+
       const instance = new Html5Qrcode(SCANNER_REGION_ID);
       scannerRef.current = instance;
 
-      await instance.start(
-        { facingMode: 'environment' },
-        {
-          fps: 10,
-          qrbox: { width: 220, height: 220 },
-          aspectRatio: 1,
-        },
-        (decodedText) => {
-          const cleaned = decodedText.trim();
-          const now = Date.now();
-          // Debounce duplicate consecutive scans of the same code (2.5s window)
-          if (
-            cleaned === lastCodeRef.current.code &&
-            now - lastCodeRef.current.at < 2500
-          ) {
-            return;
+      const scanConfig = {
+        fps: 10,
+        qrbox: { width: 220, height: 220 },
+        aspectRatio: 1,
+      };
+
+      // Explicitly prefer rear/back camera on iPhone & Android
+      let cameraSource: string | MediaTrackConstraints = { facingMode: 'environment' };
+      try {
+        const cameras = await Html5Qrcode.getCameras();
+        if (cameras && cameras.length > 0) {
+          const backCam =
+            cameras.find((c) => /back|rear|environment|wide/i.test(c.label)) ??
+            cameras[cameras.length - 1];
+          if (backCam?.id) {
+            cameraSource = backCam.id;
           }
-          lastCodeRef.current = { code: cleaned, at: now };
-          onScanCode(cleaned);
-        },
-        () => {
-          // Ignore per-frame decode misses
         }
-      );
-      setActive(true);
+      } catch {
+        // Fallback to facingMode constraint if getCameras fails before permission
+      }
+
+      try {
+        await instance.start(
+          cameraSource,
+          scanConfig,
+          handleDecoded,
+          () => {}
+        );
+      } catch {
+        // Fallback to facingMode constraint if specific deviceId failed
+        await instance.start(
+          { facingMode: 'environment' },
+          scanConfig,
+          handleDecoded,
+          () => {}
+        );
+      }
+
+      // Ensure iOS Safari plays inline without black video element
+      const videoEl = document.querySelector(`#${SCANNER_REGION_ID} video`) as HTMLVideoElement | null;
+      if (videoEl) {
+        videoEl.setAttribute('playsinline', 'true');
+        videoEl.setAttribute('webkit-playsinline', 'true');
+        videoEl.muted = true;
+        await videoEl.play().catch(() => {});
+      }
     } catch (err) {
       const msg =
         err instanceof Error
@@ -123,7 +163,7 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
       <div className="relative mt-3 overflow-hidden rounded-2xl border border-white/10 bg-[#070D19]">
         <div
           id={SCANNER_REGION_ID}
-          className={active ? 'min-h-64 w-full' : 'hidden'}
+          className={active ? 'min-h-72 w-full' : 'h-0 w-full overflow-hidden'}
         />
         {!active && (
           <div className="flex min-h-40 flex-col items-center justify-center px-4 py-6 text-center">
@@ -134,7 +174,7 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
               Ready for Member, Guest, or Recovery QR
             </p>
             <p className="mt-1 text-[11px] text-[#94A3B8]">
-              Tap “Start Camera” to scan passes live, or enter a code below.
+              Tap “Start Camera” to open the back camera, or enter a code below.
             </p>
           </div>
         )}

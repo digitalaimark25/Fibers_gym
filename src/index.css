@@ -90,3 +90,11 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+#fibers-reception-qr-reader video {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 288px;
+  object-fit: cover !important;
+  border-radius: 1rem;
+}
