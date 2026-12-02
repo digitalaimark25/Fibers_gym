@@ -4,19 +4,27 @@ import { Camera, CameraOff, RefreshCw } from 'lucide-react';
 
 interface CounterScannerProps {
   onScanCode: (code: string) => void;
+  onCameraStart?: () => void;
+  hasResult?: boolean;
 }
 
 const SCANNER_REGION_ID = 'fibers-reception-qr-reader';
 
-export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) => {
+export const CounterScanner: React.FC<CounterScannerProps> = ({
+  onScanCode,
+  onCameraStart,
+  hasResult = false,
+}) => {
   const scannerRef = useRef<Html5Qrcode | null>(null);
-  const lastCodeRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
+  const scanLockRef = useRef<boolean>(false);
   const [active, setActive] = useState(false);
   const [starting, setStarting] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   const stopCamera = async () => {
     const instance = scannerRef.current;
+    scannerRef.current = null;
+    setActive(false);
     if (!instance) return;
     try {
       if (instance.isScanning) {
@@ -25,29 +33,27 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
       instance.clear();
     } catch {
       // Ignore cleanup errors
-    } finally {
-      scannerRef.current = null;
-      setActive(false);
     }
   };
 
   const handleDecoded = (decodedText: string) => {
+    // Hard lock: guarantee only 1 scan fires per camera session
+    if (scanLockRef.current) return;
     const cleaned = decodedText.trim();
-    const now = Date.now();
-    // Debounce duplicate consecutive scans of the same code (2.5s window)
-    if (
-      cleaned === lastCodeRef.current.code &&
-      now - lastCodeRef.current.at < 2500
-    ) {
-      return;
-    }
-    lastCodeRef.current = { code: cleaned, at: now };
-    onScanCode(cleaned);
+    if (!cleaned) return;
+
+    scanLockRef.current = true;
+    void stopCamera().then(() => {
+      onScanCode(cleaned);
+    });
   };
 
   const startCamera = async () => {
     setCameraError(null);
     setStarting(true);
+    onCameraStart?.();
+    scanLockRef.current = false;
+
     try {
       await stopCamera();
       // Reveal container BEFORE starting html5-qrcode so video/canvas never measures 0x0 on iOS
@@ -87,7 +93,6 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
           () => {}
         );
       } catch {
-        // Fallback to facingMode constraint if specific deviceId failed
         await instance.start(
           { facingMode: 'environment' },
           scanConfig,
@@ -154,7 +159,7 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
             ) : (
               <Camera className="h-3.5 w-3.5" />
             )}
-            {starting ? 'Starting...' : 'Start Camera'}
+            {starting ? 'Starting...' : hasResult ? 'Scan Next Pass' : 'Start Camera'}
           </button>
         )}
       </div>
@@ -166,15 +171,19 @@ export const CounterScanner: React.FC<CounterScannerProps> = ({ onScanCode }) =>
           className={active ? 'min-h-72 w-full' : 'h-0 w-full overflow-hidden'}
         />
         {!active && (
-          <div className="flex min-h-40 flex-col items-center justify-center px-4 py-6 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#38BDF8]/12 text-[#38BDF8]">
-              <Camera className="h-6 w-6" />
+          <div className="flex min-h-36 flex-col items-center justify-center px-4 py-5 text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#38BDF8]/12 text-[#38BDF8]">
+              <Camera className="h-5 w-5" />
             </div>
-            <p className="mt-3 text-xs font-semibold text-[#F8FAFC]">
-              Ready for Member, Guest, or Recovery QR
+            <p className="mt-2.5 text-xs font-semibold text-[#F8FAFC]">
+              {hasResult
+                ? 'Scan complete — camera paused'
+                : 'Ready for Member, Guest, or Recovery QR'}
             </p>
             <p className="mt-1 text-[11px] text-[#94A3B8]">
-              Tap “Start Camera” to open the back camera, or enter a code below.
+              {hasResult
+                ? 'Tap “Scan Next Pass” above to scan another member.'
+                : 'Tap “Start Camera” to open the back camera, or enter a code below.'}
             </p>
           </div>
         )}

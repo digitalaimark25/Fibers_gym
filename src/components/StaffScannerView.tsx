@@ -345,7 +345,53 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
       </div>
 
       {/* Camera Scanner */}
-      <CounterScanner onScanCode={(code) => void verifyCode(code)} />
+      <CounterScanner
+        onScanCode={(code) => void verifyCode(code)}
+        onCameraStart={() => setLastResult(null)}
+        hasResult={Boolean(lastResult)}
+      />
+
+      {/* Latest Verification Result Banner */}
+      {lastResult && (
+        <section
+          aria-live="polite"
+          className={`rounded-3xl border-2 p-4 shadow-lg ${
+            lastResult.valid
+              ? 'border-emerald-400/60 bg-gradient-to-br from-emerald-500/22 via-[#0E1A2F] to-[#070D19]'
+              : 'border-rose-500/60 bg-gradient-to-br from-rose-500/22 via-[#0E1A2F] to-[#070D19]'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              {lastResult.valid ? (
+                <CheckCircle2 className="mt-0.5 h-7 w-7 shrink-0 text-emerald-400" />
+              ) : (
+                <XCircle className="mt-0.5 h-7 w-7 shrink-0 text-rose-400" />
+              )}
+              <div className="min-w-0">
+                <p
+                  className={`font-display text-base font-extrabold ${
+                    lastResult.valid ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {lastResult.title}
+                </p>
+                <p className="mt-0.5 text-xs font-semibold text-[#F8FAFC]">
+                  {lastResult.subtitle}
+                </p>
+                <p className="mt-1 text-xs text-[#94A3B8]">{lastResult.detail}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastResult(null)}
+              className="shrink-0 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-medium text-[#94A3B8] hover:text-white"
+            >
+              Clear
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Manual Code Entry */}
       <section aria-label="Manual Code Verification" className="fibers-surface rounded-3xl p-4">
@@ -415,39 +461,6 @@ export const StaffScannerView: React.FC<StaffScannerViewProps> = ({
           )}
         </div>
       </section>
-
-      {/* Latest Verification Result Banner */}
-      {lastResult && (
-        <section
-          aria-live="polite"
-          className={`rounded-3xl border p-4 ${
-            lastResult.valid
-              ? 'border-emerald-400/40 bg-gradient-to-br from-emerald-500/15 via-[#0E1A2F] to-[#070D19]'
-              : 'border-rose-500/40 bg-gradient-to-br from-rose-500/15 via-[#0E1A2F] to-[#070D19]'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            {lastResult.valid ? (
-              <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-400" />
-            ) : (
-              <XCircle className="mt-0.5 h-6 w-6 shrink-0 text-rose-400" />
-            )}
-            <div className="min-w-0">
-              <p
-                className={`font-display text-sm font-bold ${
-                  lastResult.valid ? 'text-emerald-300' : 'text-rose-300'
-                }`}
-              >
-                {lastResult.title}
-              </p>
-              <p className="mt-0.5 text-xs font-semibold text-[#F8FAFC]">
-                {lastResult.subtitle}
-              </p>
-              <p className="mt-1 text-xs text-[#94A3B8]">{lastResult.detail}</p>
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* Live Recent Scans History */}
       <section aria-label="Recent Scans History" className="space-y-2.5">
